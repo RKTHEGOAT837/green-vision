@@ -105,7 +105,7 @@ const CORS = {
      that does not name the header is refused before the request is ever
      made - which surfaces as "Failed to fetch" with nothing in the
      Worker's log, because the Worker was never asked. */
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GV-Filename",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GV-Filename, X-Team-Key",
   "Access-Control-Max-Age": "86400"
 };
 
@@ -125,6 +125,35 @@ const html = (status, s) =>
   new Response(s, {
     status, headers: { ...CORS, "content-type": "text/html; charset=utf-8" }
   });
+
+/* The team feed's live view, for teammates who are not in a Claude session.
+   The key is typed once and kept in this browser only; every event is put
+   on the page with textContent, never as markup, because the text comes
+   from whoever holds the key. */
+const TEAM_LIVE_PAGE = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Green Vision team feed</title><style>
+body{margin:0;background:#0D1A17;color:#E6F0EC;font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px}h1{font-size:20px;margin:0 0 4px}p.s{color:#9FB5AC;margin:0 0 18px;font-size:13px}
+.e{background:#132A23;border-left:3px solid #2FD69B;border-radius:8px;padding:10px 14px;margin:0 0 8px}
+.m{font-size:12px;color:#9FB5AC}.w{color:#A7F3D0;font-weight:700}.f{font-family:Consolas,monospace;font-size:12px;color:#9FB5AC;word-break:break-all}
+form{display:flex;gap:8px;margin:0 0 18px}input{flex:1;padding:9px;border-radius:8px;border:1px solid #2A4A40;background:#08110E;color:#E6F0EC}
+button{padding:9px 14px;border:0;border-radius:8px;background:#2FD69B;color:#08110E;font-weight:700}</style></head><body><main>
+<h1>Green Vision team feed</h1><p class="s" id="st">Live: what each teammate's Claude is doing. Updates every 3 seconds.</p>
+<form id="k" hidden><input id="ki" type="password" placeholder="Team key" autocomplete="off"><button>Open</button></form>
+<div id="list"></div></main><script>
+let key="";try{key=localStorage.getItem("gvTeamKey")||""}catch(e){}
+let since=0;const list=document.getElementById("list"),st=document.getElementById("st"),f=document.getElementById("k");
+f.onsubmit=e=>{e.preventDefault();key=document.getElementById("ki").value.trim();try{localStorage.setItem("gvTeamKey",key)}catch(e){}f.hidden=true;since=0;list.textContent="";tick()};
+function add(ev){const d=document.createElement("div");d.className="e";const m=document.createElement("div");m.className="m";
+const w=document.createElement("span");w.className="w";w.textContent=ev.who;m.append(w," \\u00b7 "+ev.kind+" \\u00b7 "+new Date(ev.ts).toLocaleString());
+const t=document.createElement("div");t.textContent=ev.text;d.append(m,t);if(ev.files&&ev.files.length){const fl=document.createElement("div");fl.className="f";fl.textContent=ev.files.join("  ");d.append(fl)}
+list.prepend(d)}
+async function tick(){if(!key){f.hidden=false;return}
+try{const r=await fetch("/team/events?since="+since+"&limit=100",{headers:{"X-Team-Key":key}});
+if(r.status===401){st.textContent="Wrong team key.";try{localStorage.removeItem("gvTeamKey")}catch(e){}key="";f.hidden=false;return}
+const j=await r.json();(j.events||[]).forEach(ev=>{add(ev);since=Math.max(since,ev.id)});st.textContent="Live \\u00b7 last checked "+new Date().toLocaleTimeString()}catch(e){st.textContent="Offline, retrying\\u2026"}
+setTimeout(tick,3000)}tick();
+</script></body></html>`;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1684,6 +1713,56 @@ async function handle(req) {
         return json(502, { error: "Could not send: " + e.message });
       }
       return json(200, { ok: true, sent: to, isNew: !had, edition });
+    }
+
+    /* ---------- team feed: live context between teammates' Claude sessions ----------
+
+       Each teammate runs Claude Code on their own account. Their hooks
+       (scripts/team/gv-team.js) post a one-line event here whenever Claude
+       edits a file or finishes a task, and read everyone else's events
+       before every prompt, so each Claude knows what the others are doing
+       within a second or two.
+
+       It is NOT the account system: one shared TEAM_KEY (a wrangler secret)
+       gates it, sent as X-Team-Key. Without the secret configured the
+       routes answer 503 rather than running open. Events live in their own
+       table so nothing here can touch kv, and anything older than 14 days
+       is pruned on write. The repo is public; this feed is the private
+       half, which is why session notes go here and not into git. */
+    if (path === "/team/live" && method === "GET") {
+      return html(200, TEAM_LIVE_PAGE);
+    }
+    if (path === "/team/events") {
+      const want = ENV.TEAM_KEY || "";
+      if (!want) return json(503, { error: "team feed not configured" });
+      const got = req.headers.get("x-team-key") || "";
+      let d = got.length ^ want.length;
+      for (let i = 0; i < Math.min(got.length, want.length); i++) d |= got.charCodeAt(i) ^ want.charCodeAt(i);
+      if (d !== 0) { await new Promise(r => setTimeout(r, 300)); return json(401, { error: "wrong team key" }); }
+      await DB.prepare("CREATE TABLE IF NOT EXISTS team_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, files TEXT NOT NULL DEFAULT '[]')").run();
+
+      if (method === "POST") {
+        const clip = (s, n) => String(s == null ? "" : s).replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, n);
+        const who = clip(body.who, 40), kind = clip(body.kind, 20) || "note", text = clip(body.text, 600);
+        const files = Array.isArray(body.files) ? body.files.slice(0, 20).map(f => clip(f, 200)).filter(Boolean) : [];
+        if (!who || !text) return json(400, { error: "who and text are required" });
+        const ts = Date.now();
+        const r = await DB.prepare("INSERT INTO team_events (ts, who, kind, text, files) VALUES (?, ?, ?, ?, ?)")
+          .bind(ts, who, kind, text, JSON.stringify(files)).run();
+        if (Math.random() < 0.05)
+          await DB.prepare("DELETE FROM team_events WHERE ts < ?").bind(ts - 14 * 864e5).run();
+        return json(200, { ok: true, id: r.meta && r.meta.last_row_id, ts });
+      }
+      if (method === "GET") {
+        const since = Math.max(0, parseInt(url.searchParams.get("since") || "0", 10) || 0);
+        const limit = Math.min(200, Math.max(1, parseInt(url.searchParams.get("limit") || "50", 10) || 50));
+        // since=0 means "the latest N", newest last; otherwise everything after that id.
+        const rows = since
+          ? (await DB.prepare("SELECT * FROM team_events WHERE id > ? ORDER BY id ASC LIMIT ?").bind(since, limit).all()).results
+          : (await DB.prepare("SELECT * FROM team_events ORDER BY id DESC LIMIT ?").bind(limit).all()).results.reverse();
+        return json(200, { events: (rows || []).map(e => ({ ...e, files: JSON.parse(e.files || "[]") })) });
+      }
+      return json(405, { error: "GET or POST" });
     }
 
     /* ---------- everything below needs a user session ----------
