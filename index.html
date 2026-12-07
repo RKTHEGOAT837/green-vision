@@ -14835,6 +14835,10 @@ GV.field = (() => {
   }
   function draw() {
     if (dockTab !== "field") return;
+    if (typing()) { clearTimeout(paintT); paintT = setTimeout(draw, 1500); return; }
+    return keepBoxes(drawNow);
+  }
+  function drawNow() {
     if (!unlocked()) {
       dockBody(lockHtml(), true);
       bind();
@@ -14981,6 +14985,31 @@ GV.field = (() => {
     last.depth_cm = cm; save(); repaintSoon();
   }
   function repaintSoon() { clearTimeout(paintT); paintT = setTimeout(draw, 120); }
+  /* The tab redraws as the Hub talks (every few seconds). Keep what the user
+     is typing: while a box in the tab has the cursor, wait; and carry every
+     box's text over a redraw (the Wi-Fi name stays when the cursor moves on
+     to the password). */
+  function typing() {
+    const a = document.activeElement, b = document.getElementById("gvDockBody");
+    return !!(a && b && b.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName));
+  }
+  function boxKey(el) {
+    if (el.id) return "#" + el.id;
+    for (const k of ["lanfor", "grams", "probe", "plan"]) if (el.dataset && el.dataset[k] != null) return k + ":" + el.dataset[k];
+    return null;
+  }
+  function keepBoxes(fn) {
+    const b = document.getElementById("gvDockBody");
+    const kept = {};
+    if (b) b.querySelectorAll("input,select,textarea").forEach(el => {
+      const k = boxKey(el);
+      if (k && el.type !== "checkbox" && el.value !== el.defaultValue) kept[k] = el.value;
+    });
+    fn();
+    if (b && Object.keys(kept).length) b.querySelectorAll("input,select,textarea").forEach(el => {
+      const k = boxKey(el); if (k && kept[k] != null) el.value = kept[k];
+    });
+  }
 
   if (navigator.serial && navigator.serial.addEventListener) {
     navigator.serial.addEventListener("disconnect", ev => {
