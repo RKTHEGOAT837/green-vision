@@ -14772,6 +14772,7 @@ GV.field = (() => {
     if (F.hub && F.hub.hub && F.hub.hub !== "hub-000000") hubs.add(F.hub.hub);
     const real = Object.keys(all).filter(d => !all[d].sim && all[d].rows && all[d].rows.length);
     real.forEach(d => { const r = all[d].rows[all[d].rows.length - 1]; if (r.hub && r.hub !== "hub-000000") hubs.add(r.hub); });
+    hubs.delete("hub-000000");   // the ID Hub firmware before 1.2.1 reported: not a real Hub
     const seenMods = new Set();
     const modCard = (dev, kind, age, vbat, via) => {
       seenMods.add(dev);
