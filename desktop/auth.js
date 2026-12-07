@@ -34,7 +34,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { shell } = require("electron");
+const { shell, app } = require("electron");
 
 /* Where the sign-in service lives.
 
@@ -99,7 +99,54 @@ const STATE_TTL_MS = 15 * 60 * 1000;     // matches the email's stated 15 minute
 
 let accounts = null;
 let onSignedIn = null;
-let pending = null;                      // { state, email, issued }
+/* Sign-ins this app has started and not finished: [{ state, email, issued }].
+
+   Kept on disk, not only in memory. The reader asks for a link, then goes
+   to their mail - and in those minutes the app may close or restart (an
+   update, a crash, the reader closing it while they wait). Held in memory
+   only, the restarted app no longer knew the sign-in and turned the link
+   away as "not started by this app".
+
+   A list, not one slot: "send again" must not kill the first email's link,
+   because the reader cannot tell which of two emails is the newer one.
+   Entries older than the email's stated 15 minutes are dropped. The file
+   lives in the user's own profile, beside the session itself. */
+const PENDING_MAX = 5;
+function pendingFile() {
+  try { return path.join(app.getPath("userData"), "auth-pending.json"); } catch (e) { return null; }
+}
+function loadPending() {
+  const f = pendingFile();
+  let list = [];
+  try { if (f) list = JSON.parse(fs.readFileSync(f, "utf8")); } catch (e) { list = []; }
+  if (!Array.isArray(list)) list = [];
+  const now = Date.now();
+  return list.filter(p => p && typeof p.state === "string" && p.issued && now - p.issued <= STATE_TTL_MS);
+}
+function savePending(list) {
+  const f = pendingFile();
+  if (!f) return;
+  try {
+    if (list.length) fs.writeFileSync(f, JSON.stringify(list.slice(-PENDING_MAX)), { mode: 0o600 });
+    else fs.rmSync(f, { force: true });
+  } catch (e) { /* a sign-in in this run still works from memory */ }
+}
+let pendingMem = [];
+function pendingList() {
+  const disk = loadPending();
+  const seen = new Set(disk.map(p => p.state));
+  const now = Date.now();
+  const mem = pendingMem.filter(p => !seen.has(p.state) && now - p.issued <= STATE_TTL_MS);
+  return disk.concat(mem);
+}
+function addPending(p) {
+  pendingMem = pendingList().concat([p]).slice(-PENDING_MAX);
+  savePending(pendingMem);
+}
+function dropPending(state) {
+  pendingMem = pendingList().filter(p => p.state !== state);
+  savePending(pendingMem);
+}
 
 function init(opts) {
   accounts = opts.accounts;
@@ -164,7 +211,7 @@ async function handle(msg) {
         return { ok: false, error: "That email address doesn't look right." };
       }
       const state = crypto.randomBytes(24).toString("base64url");
-      pending = { state, email, issued: Date.now() };
+      addPending({ state, email, issued: Date.now() });
       try {
         await post("/auth/request", {
           email,
@@ -174,7 +221,7 @@ async function handle(msg) {
         });
         return { ok: true, email };
       } catch (e) {
-        pending = null;
+        dropPending(state);
         return { ok: false, error: e.message };
       }
     }
@@ -186,18 +233,20 @@ async function handle(msg) {
       const token = u.searchParams.get("token");
       const state = u.searchParams.get("state");
 
-      if (!pending) {
-        return { ok: false, error: "This app did not start that sign-in. Ask for a new link from the Sign in button." };
-      }
-      if (Date.now() - pending.issued > STATE_TTL_MS) {
-        pending = null;
-        return { ok: false, error: "That link has expired. Ask for a new one." };
+      const open = pendingList();
+      if (!open.length) {
+        return { ok: false, error: "That link has expired, or this app did not ask for it. Ask for a new link from the Sign in button." };
       }
       /* Constant-time compare: the state is a secret for as long as the
-         flow is open, and a timing oracle on it is free to exploit. */
+         flow is open, and a timing oracle on it is free to exploit. Every
+         open entry is compared, so the time taken does not say which. */
       const a = Buffer.from(String(state || ""));
-      const b = Buffer.from(pending.state);
-      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      let pending = null;
+      for (const p of open) {
+        const b = Buffer.from(p.state);
+        if (a.length === b.length && crypto.timingSafeEqual(a, b)) pending = p;
+      }
+      if (!pending) {
         return { ok: false, error: "That sign-in link was not the one this app asked for, so it was ignored." };
       }
       if (!token) return { ok: false, error: "That link carried no token." };
@@ -207,7 +256,7 @@ async function handle(msg) {
         if (!j || !j.session || !j.email) {
           return { ok: false, error: "The sign-in service did not return a session." };
         }
-        pending = null;
+        pendingMem = []; savePending([]);   // signed in: the other links are moot
         const user = accounts.save({
           email: j.email,
           session: j.session,
@@ -222,7 +271,7 @@ async function handle(msg) {
     }
 
     case "sign-out":
-      pending = null;
+      pendingMem = []; savePending([]);
       return { ok: true, user: accounts.clear() };
 
     /* Opening the inbox is a courtesy, not part of the flow — some
