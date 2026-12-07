@@ -64,8 +64,9 @@
 #include "gv_packet.h"
 #include "gv_ai.h"
 #include <esp_timer.h>
+#include <nvs_flash.h>
 
-static const char* FW = "1.2.3";   // 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.4";   // 1.2.4: settings survive a full/corrupt NVS (checked saves, self-repair, file copy), Wi-Fi retries forever; 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 // Modules one Hub can look after. A bigger site adds Hubs (radio range, not
 // this number, is usually the limit); the app's module planner says how many.
@@ -268,6 +269,59 @@ static String logOut(const String& l, bool withId) {
   if (withId) { r["id"] = w["id"]; r["log"] = logTag; }
   String o; serializeJson(r, o); return o;
 }
+// ---------------------------------------------------------------- settings that must survive
+/* Wi-Fi, the account key and the LAN token must survive power cuts,
+   replugging and firmware updates. Two copies: NVS (Preferences) and a file
+   in LittleFS, the same flash area as the readings (neither is touched by a
+   firmware update; only "Erase everything" or "Clear" removes them). Every
+   save is read back; if NVS cannot take it (full or damaged: seen on a
+   DevKit whose NVS was full of an earlier sketch's data, error 0x1105),
+   NVS is erased and every value written back. */
+static const char* CFG_FILE = "/cfg.json";
+static bool nvsFixed = false;
+static void cfgBackup() {
+  JsonDocument d;
+  d["ssid"] = wifiSsid; d["pass"] = wifiPass; d["dname"] = devName; d["dkey"] = devKey; d["url"] = apiUrl;
+  d["ltok"] = lanToken; d["ltag"] = logTag;
+  if (!isnan(locLat)) { d["lat"] = locLat; d["lon"] = locLon; }
+  xSemaphoreTake(fsLock, portMAX_DELAY);
+  File f = LittleFS.open("/cfg.tmp", "w");
+  if (f) { serializeJson(d, f); f.close(); LittleFS.remove(CFG_FILE); LittleFS.rename("/cfg.tmp", CFG_FILE); }
+  xSemaphoreGive(fsLock);
+}
+static void nvsWriteAll() {
+  prefs.putString("ssid", wifiSsid); prefs.putString("pass", wifiPass);
+  prefs.putString("dname", devName); prefs.putString("dkey", devKey); prefs.putString("url", apiUrl);
+  prefs.putString("ltok", lanToken); if (logTag.length()) prefs.putString("ltag", logTag);
+  prefs.putUInt("upid", uploadedId); prefs.putUInt("boot", bootNo);
+  if (!isnan(locLat)) { prefs.putDouble("lat", locLat); prefs.putDouble("lon", locLon); }
+}
+static void nvsRepair() {
+  prefs.end();
+  nvs_flash_erase(); nvs_flash_init();
+  prefs.begin("gvhub", false);
+  nvsWriteAll();
+  nvsFixed = true;
+}
+static bool saveStr(const char* k, const String& v) {
+  if (prefs.putString(k, v) == v.length() && prefs.getString(k, "") == v) return true;
+  nvsRepair();
+  return prefs.getString(k, "") == v;
+}
+// Fill anything NVS lost from the file copy.
+static void cfgRestore() {
+  xSemaphoreTake(fsLock, portMAX_DELAY);
+  File f = LittleFS.open(CFG_FILE, "r");
+  JsonDocument d; bool ok = f && !deserializeJson(d, f);
+  if (f) f.close();
+  xSemaphoreGive(fsLock);
+  if (!ok) return;
+  auto take = [&](String& v, const char* k) { String x = d[k] | ""; if (!v.length() && x.length()) { v = x; prefs.putString(k, v); } };
+  take(wifiSsid, "ssid"); take(wifiPass, "pass"); take(devName, "dname"); take(devKey, "dkey"); take(apiUrl, "url"); take(lanToken, "ltok");
+  String lt = d["ltag"] | ""; if (lt.length() == 8 && prefs.getString("ltag", "").length() != 8) prefs.putString("ltag", lt);
+  if (isnan(locLat) && d["lat"].is<double>()) { locLat = d["lat"]; locLon = d["lon"]; prefs.putDouble("lat", locLat); prefs.putDouble("lon", locLon); }
+}
+
 static void logInit() {
   bootNo = prefs.getUInt("boot", 0) + 1; prefs.putUInt("boot", bootNo);
   logTag = prefs.getString("ltag", "");
@@ -434,6 +488,7 @@ static void sendHello() {
   if (WiFi.status() == WL_CONNECTED) d["ip"] = WiFi.localIP().toString(); else d["ip"] = nullptr;
   if (wifiSsid.length() && WiFi.status() != WL_CONNECTED && wifiErr()) { d["wifi_err"] = wifiErr(); d["wifi_code"] = wifiReason; }
   if (wifiSsid.length()) d["ssid"] = wifiSsid;   // the name only, never the password
+  if (nvsFixed) d["nvs_fixed"] = true;
   d["lan_token"] = lanToken;
   d["queued"] = unsent(); d["log"] = logTag; d["last_id"] = nextId - 1;
   int used = 0; for (auto& x : devs) if (x.used) used++;
@@ -452,11 +507,13 @@ static void sendDevices() {
   sendLine(d);
 }
 
+static uint32_t wifiTryAt = 0;
 static void startWifi() {
-  wifiReason = 0;
+  wifiReason = 0; wifiTryAt = millis();
   WiFi.disconnect(true);
   if (wifiSsid.length()) {
     WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   } else {
     WiFi.mode(WIFI_STA);
@@ -500,19 +557,21 @@ static void handleCommand(const String& line) {
   }
   else if (c == "loc") {
     locLat = d["lat"] | NAN; locLon = d["lon"] | NAN;
-    prefs.putDouble("lat", locLat); prefs.putDouble("lon", locLon);
+    prefs.putDouble("lat", locLat); prefs.putDouble("lon", locLon); cfgBackup();
     ackApp("loc", !isnan(locLat), "kit location stored");
   }
   else if (c == "wifi") {
     wifiSsid = d["ssid"] | ""; wifiPass = d["pass"] | "";
-    prefs.putString("ssid", wifiSsid); prefs.putString("pass", wifiPass);
+    bool saved = saveStr("ssid", wifiSsid) && saveStr("pass", wifiPass);
+    cfgBackup();
     startWifi();
-    ackApp("wifi", true, wifiSsid.length() ? "connecting; nodes re-pair on the new channel" : "Wi-Fi off");
+    ackApp("wifi", saved, !saved ? "joining now, but the Hub could not save the Wi-Fi details; it will forget them when unplugged"
+                         : wifiSsid.length() ? "saved on the Hub (kept when unplugged); joining" : "Wi-Fi off");
   }
   else if (c == "key") {
     devName = d["device"] | ""; devKey = d["key"] | ""; apiUrl = d["url"] | "";
     bool ok = devName.length() && devKey.length() >= 32 && apiUrl.startsWith("https://");
-    if (ok) { prefs.putString("dname", devName); prefs.putString("dkey", devKey); prefs.putString("url", apiUrl); }
+    if (ok) { ok = saveStr("dname", devName) && saveStr("dkey", devKey) && saveStr("url", apiUrl); cfgBackup(); }
     ackApp("key", ok, ok ? "device key stored" : "key rejected");
   }
   else if (c == "calib") {
@@ -527,14 +586,14 @@ static void handleCommand(const String& line) {
   else if (c == "forget") {
     prefs.clear(); wifiSsid = wifiPass = devKey = devName = apiUrl = ""; locLat = locLon = NAN;
     xSemaphoreTake(fsLock, portMAX_DELAY);
-    LittleFS.remove("/q.ndjson"); LittleFS.remove(LOG0); LittleFS.remove(LOG1);
+    LittleFS.remove("/q.ndjson"); LittleFS.remove(LOG0); LittleFS.remove(LOG1); LittleFS.remove(CFG_FILE);
     xSemaphoreGive(fsLock);
     nextId = 1; uploadedId = 0; rpOn = false; upCur = Cur(); rpCur = Cur(); logGen++;
     { char t[9]; snprintf(t, sizeof t, "%08lx", (unsigned long)esp_random()); logTag = t; prefs.putString("ltag", logTag); }
     prefs.putUInt("boot", bootNo);
     lanToken = newToken(); prefs.putString("ltok", lanToken);   // anyone who had the old token loses access
     for (auto& x : recent) x = "";
-    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and stored readings cleared; new LAN token");
+    cfgBackup(); startWifi(); ackApp("forget", true, "Wi-Fi, key, location and stored readings cleared; new LAN token");
   }
   else ackApp(c.c_str(), false, "unknown command");
 }
@@ -800,12 +859,16 @@ void setup() {
   devName = prefs.getString("dname", ""); devKey = prefs.getString("dkey", ""); apiUrl = prefs.getString("url", "");
   locLat = prefs.getDouble("lat", NAN); locLon = prefs.getDouble("lon", NAN);
   lanToken = prefs.getString("ltok", "");
-  if (lanToken.length() != 32) { lanToken = newToken(); prefs.putString("ltok", lanToken); }
+  cfgRestore();                                        // NVS lost something: take it from the file copy
+  if (prefs.putUInt("hc", esp_random()) != 4) nvsRepair();   // NVS cannot be written: repair it now, not when Wi-Fi is saved
+  if (lanToken.length() != 32) { lanToken = newToken(); saveStr("ltok", lanToken); }
   logInit();
+  cfgBackup();
 
   // The ID comes from the chip's own MAC (eFuse). WiFi.macAddress() read
   // all zeros here on core 3.x - the interface had not started yet - so
   // every Hub called itself hub-000000 (found flashing a DevKit, 2026-12-07).
+  WiFi.persistent(false);   // the driver must not keep its own copy in NVS (it filled NVS); the Hub keeps its own
   uint8_t m[6]; WiFi.mode(WIFI_STA); esp_read_mac(m, ESP_MAC_WIFI_STA);
   char id[16]; snprintf(id, sizeof id, "hub-%02x%02x%02x", m[3], m[4], m[5]); hubId = id;
 
@@ -828,6 +891,8 @@ void loop() {
   // ESP-NOW there so PAIR replies carry the right channel.
   static wl_status_t lastWs = WL_IDLE_STATUS;
   wl_status_t ws = WiFi.status();
+  // Not on Wi-Fi for 2 minutes (router off, power cut, out of range): start over, forever.
+  if (wifiSsid.length() && ws != WL_CONNECTED && millis() - wifiTryAt > 120000UL) startWifi();
   if (wifiReasonNew) { wifiReasonNew = false; if (ws != WL_CONNECTED) sendHello(); }   // the app shows why it is not joining
   if (ws != lastWs) {
     lastWs = ws;

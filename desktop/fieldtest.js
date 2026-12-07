@@ -277,6 +277,12 @@ app.whenReady().then(async () => {
     const far = await js(`(() => { const h = [...document.querySelectorAll("#gvDockBody .gvf-stat-hub")].find(x => /hub-d4e5f6/.test(x.innerText)); if (!h) return null;
       const m = [...h.querySelectorAll(".gvf-m")]; return { on: !h.classList.contains("off"), text: h.innerText, mods: m.map(x => x.innerText).join("|"), lit: m.filter(x => x.querySelector(".gvf-dot.on")).length }; })()`);
     check("kit status: a Hub away from this computer shows online via the account, with its module lit", far && far.on && /via your account/.test(far.text) && /Last check-in/.test(far.text) && far.lit === 1 && /from your account/.test(far.mods), far && far.text.slice(0, 160));
+    const lost = await js(`(() => { const L = l => GV.field.ingestLine(JSON.stringify(l));
+      L({ t: "hello", fw: "1.2.4", hub: "hub-0f0f0f", wifi: "ok", ssid: "Farm 2.4", ip: "192.168.4.9" });
+      const a = GV.field.state.lostWifi;
+      L({ t: "hello", fw: "1.2.4", hub: "hub-0f0f0f", wifi: "off" });
+      return { before: a, after: GV.field.state.lostWifi, kept: JSON.stringify(localStorage).includes("Farm 2.4") }; })()`);
+    check("a Hub that comes back without Wi-Fi is flagged with its old network name (name only)", lost && !lost.before && lost.after === "Farm 2.4" && lost.kept, JSON.stringify(lost));
     check("networks the Hub hears are taken in (Find networks)", await js(`GV.field.ingestLine('{"t":"networks","list":[{"ssid":"Home 2.4","rssi":-50,"ch":6,"open":false},{"ssid":"Cafe","rssi":-80,"ch":1,"open":true}]}') && GV.field.state.nets.length === 2`));
 
     // 8. Map layer, Area block, cost.

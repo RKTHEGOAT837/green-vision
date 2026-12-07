@@ -31,6 +31,17 @@ Every kit feature in the app needs a signed-in Green Vision account with the kit
 - **Calibration:** the app queues the step on the Hub. The Hub sends it inside the ACK the next time that module reports.
 - **How many modules:** one Hub takes up to 48 modules (firmware 1.2.1+). ESP-NOW allows 20 peers at once, so the Hub keeps the 16 it heard from most recently as peers and re-adds others as they report. A module beyond 48 is refused and the Hub sends `{"t":"full"}` (at most once a minute). For larger land, use more Hubs. The app's planner ("Your kit for this land") suggests Hubs, Field Nodes and Sapling Tags from the land size: one Hub per 2 ha (up to 48 modules each), one Field Node per hectare, one Sapling Tag per 0.25 ha (every 4th a Tag A). These are planning rules of thumb, and the app labels them that way.
 
+## Settings that survive (Hub firmware 1.2.4)
+
+Wi-Fi, the account key, the LAN token, the location and the log tag survive power cuts, replugging and firmware updates. Neither copy below is touched by a firmware update; only "Erase everything first" on the flash page, or "Clear the Hub's Wi-Fi, key and stored readings", removes them.
+
+- **Two copies:** NVS (Preferences, namespace `gvhub`) and `/cfg.json` in LittleFS, the same flash area as the readings. At boot, anything missing from NVS is restored from the file.
+- **Checked saves:** every save is read back. If NVS cannot take it (full or damaged), the Hub erases NVS, writes every value back, and reports `nvs_fixed` in `hello`. This happened on a DevKit whose NVS was full of an earlier sketch's data (`phy_init ... 0x1105`, ESP_ERR_NVS_NOT_ENOUGH_SPACE): its Wi-Fi was lost at every restart.
+- **No driver copy:** `WiFi.persistent(false)`, so the Wi-Fi driver does not write its own copy into NVS.
+- **Reconnecting:** Wi-Fi reconnects automatically, and the Hub starts over every 2 minutes while off Wi-Fi, so it rejoins after a router restart.
+- **On the bench (2026-12-08):** with NVS wiped completely, the Hub restored its Wi-Fi, LAN token and log tag from the file and rejoined.
+- **Over USB:** `hello` carries the saved network name (`ssid`, never the password) and why a join failed (`wifi_err`: `not_found` or `wrong_password`). `{"cmd":"scan"}` lists the 2.4 GHz networks the Hub hears. A registered Hub sends a signed, empty check-in every 5 minutes when there is nothing new.
+
 ## Offline storage and catch-up (Hub firmware 1.2.1)
 
 The Hub writes every reading to its own flash, whether or not there is Wi-Fi. Readings go into two rotating LittleFS files, `/h0.ndjson` and `/h1.ndjson`, 400 KB each: roughly 2,500 readings, with the oldest dropped first. Each reading gets a number (`id`), and the log has a tag (`log`, 8 hex). The tag changes only when "Clear the Hub's Wi-Fi, key and stored readings" is used.
