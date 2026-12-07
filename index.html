@@ -14112,18 +14112,29 @@ GV.field = (() => {
         } finally { try { r.releaseLock(); } catch (e) {} }
       }
     } catch (e) { /* unplugged */ }
-    if (F.port === port) { F.connected = false; F.hub = null; F.writer = null; repaintSoon(); }
+    if (F.port === port && F.connected) {   // unplugged (disconnect() tidies up itself)
+      try { if (F.writer) F.writer.releaseLock(); } catch (e) {}
+      try { await port.close(); } catch (e) {}
+      F.connected = false; F.hub = null; F.writer = null; F.port = null; repaintSoon();
+    }
   }
   async function disconnect() {
+    // Keep our own hold on the port and its writer: the read loop clears
+    // F.writer when it ends, and a writer whose lock is never released keeps
+    // the port from closing ("Cannot abort a locked stream").
+    const port = F.port, writer = F.writer, loop = F.loop;
     F.connected = false; F.replay = null;
-    try { if (F.reader) await F.reader.cancel(); } catch (e) {}
+    /* releaseLock(), not cancel(): on Windows with a CP2102 (ESP32 DevKit)
+       cancel() never returns, and close() then waits forever behind it.
+       releaseLock() rejects the pending read at once and the port closes. */
+    try { if (F.reader) F.reader.releaseLock(); } catch (e) {}
     // Let the read loop let go of the port before closing it: closing a port
     // whose reader is still locked fails, and the port stays open (the
     // flasher then cannot open it).
-    try { if (F.loop) await Promise.race([F.loop, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+    try { if (loop) await Promise.race([loop, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
     try { if (F.reader) F.reader.releaseLock(); } catch (e) {}
-    try { if (F.writer) F.writer.releaseLock(); } catch (e) {}
-    try { if (F.port) await F.port.close(); } catch (e) {}
+    try { if (writer) writer.releaseLock(); } catch (e) {}
+    try { if (port) await Promise.race([port.close(), new Promise(r => setTimeout(r, 3000))]); } catch (e) {}
     F.port = F.reader = F.writer = F.loop = null; F.hub = null;
     repaintSoon();
   }
@@ -15010,7 +15021,8 @@ GV.field = (() => {
      Cancel and release its reader here, then close the port directly. */
   async function releasePort(t) {
     const port = t && t.device;
-    try { if (t.reader) { await within(2000, t.reader.cancel(), "cancel").catch(() => {}); try { t.reader.releaseLock(); } catch (e) {} } } catch (e) {}
+    // releaseLock first: cancel() hangs on a CP2102 under Windows (see disconnect()).
+    try { if (t.reader) { try { t.reader.releaseLock(); } catch (e) { await within(2000, t.reader.cancel(), "cancel").catch(() => {}); try { t.reader.releaseLock(); } catch (e2) {} } } } catch (e) {}
     try { if (port) await within(3000, port.close(), "close"); } catch (e) {}
   }
   /* A promise that gives up. esptool-js waits forever on a board that went
@@ -15038,7 +15050,7 @@ GV.field = (() => {
         line("checked " + p.file + " (" + data.length + " bytes) for " + hex(p.offset));
       }
       await loadEsptool();
-      if (F.connected) { line("closing the Field kit tab's connection to the Hub"); await disconnect(); }
+      if (F.connected || F.port) { line("closing the Field kit tab's connection to the Hub"); await disconnect(); await new Promise(r => setTimeout(r, 600)); }
       say("Choose the board…");
       const filters = m.chip === "ESP32" ? [{ usbVendorId: 0x1a86 }, { usbVendorId: 0x10c4 }] : [{ usbVendorId: 0x303a }, { usbVendorId: 0x1a86 }];
       let port;
