@@ -121,6 +121,56 @@ def inline_siblings(page: Path, built: Path) -> None:
         else:
             print("  WARNING: engine script tag not found - gv-engine.js NOT bundled")
 
+    # --- kit firmware newer than the installed app ----------------------
+    # The installed app reads firmware only from its own install folder, so a
+    # patch could never hand out new firmware. The list (sizes, SHA-256) goes
+    # inside the page and the files onto Pages, in a folder named by the
+    # list's own hash so a published set never changes under anyone.
+    fw = ROOT / "field-kit" / "release"
+    if (fw / "manifest.json").is_file():
+        import hashlib
+        man_txt = (fw / "manifest.json").read_text(encoding="utf-8")
+        man = json.loads(man_txt)
+        tag = hashlib.sha256(man_txt.encode("utf-8")).hexdigest()[:12]
+        dest = PAGES / "firmware" / tag
+        for mod, m in man["modules"].items():
+            for part in m["parts"]:
+                src = fw / mod / part["file"]
+                data = src.read_bytes()
+                if len(data) != part["size"] or hashlib.sha256(data).hexdigest() != part["sha256"]:
+                    raise SystemExit(f"{mod}/{part['file']} does not match field-kit/release/manifest.json")
+                (dest / mod).mkdir(parents=True, exist_ok=True)
+                (dest / mod / part["file"]).write_bytes(data)
+        gat = PAGES / "firmware" / ".gitattributes"
+        if not gat.exists():
+            gat.write_text("*.bin binary" + chr(10), encoding="utf-8")
+        blob = json.dumps({"base": PAGES_URL + "/firmware/" + tag, "manifest": man}, separators=(",", ":"))
+        tag_html = chr(60) + "script>window.GV_FW=" + blob.replace("</", "<" + bs + "/") + ";" + chr(60) + "/script>" + chr(10)
+        end = chr(60) + "/body>"
+        i = html.rfind(end)
+        html = html[:i] + tag_html + html[i:]
+        print("  firmware list (" + ", ".join(k + " " + v["version"] for k, v in man["modules"].items()) + ") in the page; files in docs/firmware/" + tag)
+
+    # --- the firmware flasher's esptool-js --------------------------------
+    # The Flash firmware page loads esptool.js beside itself. An installed
+    # patch.js (1.6.3) copies gv-engine.js, data/ and brand/ beside a patch,
+    # but not esptool.js - so a patched studio could not flash. It travels
+    # inside the page as base64 (no "</script>" hazard), and the studio turns
+    # it into a script only when the flash page needs it.
+    est = built / "esptool.js"
+    if est.is_file():
+        import base64
+        b64 = base64.b64encode(est.read_bytes()).decode("ascii")
+        tag = chr(60) + 'script type="application/octet-stream" id="gvEsptoolSrc">' + b64 + chr(60) + "/script>" + chr(10)
+        end = chr(60) + "/body>"
+        if end not in html:
+            raise SystemExit("no </body> to anchor esptool.js")
+        i = html.rfind(end)
+        html = html[:i] + tag + html[i:]
+        print("  bundled esptool.js (" + format(len(b64) / 1024, ".0f") + " KB as base64) into the page")
+    else:
+        print("  WARNING: esptool.js not in the bake - a patched studio cannot flash firmware")
+
     page.write_text(html, encoding="utf-8")
 
 

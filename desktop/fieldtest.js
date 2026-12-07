@@ -117,6 +117,11 @@ app.whenReady().then(async () => {
     }
   });
   allowFieldKitSerial(win);
+  // A test never gets a real board: a Hub plugged into this computer would
+  // otherwise be picked and written to by the flash step. The picker is still
+  // reached (the grant is tested); every choice is cancelled.
+  win.webContents.session.removeAllListeners("select-serial-port");
+  win.webContents.session.on("select-serial-port", (event, _list, _wc, callback) => { event.preventDefault(); callback(""); });
   const js = (code, gesture) => win.webContents.executeJavaScript(code, !!gesture);
   const dockText = () => js(`(document.getElementById("gvDockBody") || {}).innerText || ""`);
   const signIn = (email, tok) => js(`(() => { GV.auth.user = { email: ${JSON.stringify(email)}, name: "Test", session: ${JSON.stringify(tok)}, local: false, since: Date.now() };

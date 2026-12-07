@@ -29,6 +29,17 @@ Every kit feature in the app needs a signed-in Green Vision account with the kit
 - **Pairing:** a module that has never paired broadcasts HELLO on channels 1–13. The Hub answers with its channel, and the module stores it.
 - **Wake cycle:** each wake the module sends one packet and waits for the Hub's ACK, retrying up to 3 times. If all 3 fail, it re-pairs once.
 - **Calibration:** the app queues the step on the Hub. The Hub sends it inside the ACK the next time that module reports.
+- **How many modules:** one Hub takes up to 48 modules (firmware 1.2.1+). ESP-NOW allows 20 peers at once, so the Hub keeps the 16 it heard from most recently as peers and re-adds others as they report. A module beyond 48 is refused and the Hub sends `{"t":"full"}` (at most once a minute). For larger land, use more Hubs. The app's planner ("Your kit for this land") suggests Hubs, Field Nodes and Sapling Tags from the land size: one Hub per 2 ha (up to 48 modules each), one Field Node per hectare, one Sapling Tag per 0.25 ha (every 4th a Tag A). These are planning rules of thumb, and the app labels them that way.
+
+## Offline storage and catch-up (Hub firmware 1.2.1)
+
+The Hub writes every reading to its own flash, whether or not there is Wi-Fi. Readings go into two rotating LittleFS files, `/h0.ndjson` and `/h1.ndjson`, 400 KB each: roughly 2,500 readings, with the oldest dropped first. Each reading gets a number (`id`), and the log has a tag (`log`, 8 hex). The tag changes only when "Clear the Hub's Wi-Fi, key and stored readings" is used.
+
+- **Wi-Fi upload:** sends everything after the last uploaded id (kept in flash, so it survives restarts), 40 per batch.
+- **USB catch-up:** on connecting, the app sends `{"cmd":"since","id":<last id it saw>,"log":<tag>}`. The Hub replays the stored readings after that id (with `id` and `log`), then sends `{"t":"replay_done","last","log"}`. A different tag means a cleared log, so everything is sent.
+- **Local Wi-Fi catch-up:** `GET /api/readings?since=<id>&log=<tag>` serves pages from the log, 60 at a time, with `"more":true` while there is more.
+- **Times:** a reading taken before the Hub's clock was set (no Wi-Fi and no app since it booted) has no `ts`. It carries `"late":true` and the app times it by arrival, and says so.
+- **Duplicates:** the app de-duplicates by `hub:log:id` and remembers the last id per Hub per account.
 
 ## Building and flashing
 
@@ -119,12 +130,12 @@ These are estimates from short histories. Forecasts stay empty (`null`) until th
 
 115200 baud, one JSON object per line. The full message list is at the top of `src/hub/main.cpp`.
 
-## Hub local-network API (firmware 1.1.0)
+## Hub local-network API (firmware 1.1.0; log paging since 1.2.1)
 
 On Wi-Fi only. CORS is open; the readings need the Hub's LAN token in an `X-GV-Token` header.
 
 - `GET /api/hello` → `{"hub","fw","ip"}` (no token).
-- `GET /api/readings?since=<id>` → `{"hub","next":id,"readings":[{"id":n,"r":{...the USB reading line...}}]}`. The newest 80 readings are kept in RAM; ids restart at 1 when the Hub restarts.
+- `GET /api/readings?since=<id>[&log=<tag>]` → `{"hub","log","next":id,"more":bool,"readings":[{"id":n,"r":{...the USB reading line...}}]}`. Recent readings come from RAM; older ones are paged from the flash log (60 per page). From 1.2.1 the ids continue across restarts (on 1.1.0 they restarted at 1).
 
 The token is 32 hex characters, made on first boot and kept in flash. The app gets it from the USB `hello` line, or from your account (the Hub includes it in its signed uploads). "Clear the Hub's Wi-Fi and key" makes a new one, which locks out anyone who had the old one.
 

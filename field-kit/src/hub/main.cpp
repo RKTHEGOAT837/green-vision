@@ -48,6 +48,8 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <esp_mac.h>
+#include <new>
 #include <Preferences.h>
 #include <LittleFS.h>
 #include <HTTPClient.h>
@@ -63,9 +65,11 @@
 #include "gv_ai.h"
 #include <esp_timer.h>
 
-static const char* FW = "1.2.0";   // 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.1";   // 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
-static const int MAX_DEV = 16;
+// Modules one Hub can look after. A bigger site adds Hubs (radio range, not
+// this number, is usually the limit); the app's module planner says how many.
+static const int MAX_DEV = 48;
 static const size_t QUEUE_MAX_BYTES = 600 * 1024;   // ~2,000 readings
 static const uint32_t UPLOAD_EVERY_MS = 60000;
 static const int UPLOAD_BATCH = 40;
@@ -114,6 +118,23 @@ bool webUp = false;
 static String newToken();
 // The newest readings, for GET /api/readings. Only loop() touches these.
 String recent[RECENT_MAX]; uint32_t recentId[RECENT_MAX]; uint32_t nextId = 1; int recentHead = 0;
+
+/* History log (1.2.1). Every reading is kept on the Hub's flash whether or
+   not there is Wi-Fi or an account, in two files that rotate (h0 newest,
+   h1 older) so the space used never exceeds 2 x LOG_PART and nothing is
+   ever copied. Each line: {"id":N,"up":ms,"boot":B,"r":<reading>}.
+   - Uploads to the account read from it, remembering the last id sent
+     (prefs "upid"), so a Hub registered later still sends what it held.
+   - The app catches up over USB ({"cmd":"since"}) and over Wi-Fi
+     (/api/readings?since=) from it.
+   - `log` is a random tag made when the log starts; when it changes (the
+     Hub was cleared) the app starts counting again. */
+static const size_t LOG_PART = 400 * 1024;
+static const char* LOG0 = "/h0.ndjson";
+static const char* LOG1 = "/h1.ndjson";
+struct Cur { int part = 1; size_t pos = 0; };
+uint32_t bootNo = 0, uploadedId = 0, logGen = 0; String logTag;
+Cur upCur, rpCur; bool rpOn = false; uint32_t rpSince = 0;
 double locLat = NAN, locLon = NAN;
 int64_t epochOffsetMs = 0;   // epoch_ms = millis() + offset, once known
 bool timeKnown = false;
@@ -151,10 +172,20 @@ static Dev* findDevStr(const String& s) {
   return nullptr;
 }
 
+/* ESP-NOW keeps at most 20 peers, and the Hub needs one only to REPLY (an
+   ACK, a pairing answer, a queued command); readings arrive from anyone. So
+   peers are a small rotating set: when it is full the one added longest ago
+   is dropped. Before 1.2.1 every module stayed a peer for good, and a Hub
+   with more than 20 modules could no longer answer the newest ones. */
+static const int PEER_KEEP = 16;
+static uint8_t peerMac[PEER_KEEP][6]; static int peerN = 0, peerNext = 0;
 static void addPeer(const uint8_t* mac) {
   if (esp_now_is_peer_exist(mac)) return;
+  if (peerN == PEER_KEEP) { esp_now_del_peer(peerMac[peerNext]); peerN--; }
   esp_now_peer_info_t p{}; memcpy(p.peer_addr, mac, 6); p.channel = 0; p.encrypt = false;
-  esp_now_add_peer(&p);
+  if (esp_now_add_peer(&p) == ESP_OK) {
+    memcpy(peerMac[peerNext], mac, 6); peerNext = (peerNext + 1) % PEER_KEEP; peerN++;
+  }
 }
 
 // ---------------------------------------------------------------- ESP-NOW
@@ -173,42 +204,108 @@ static void startEspNow() {
   esp_now_deinit();
   if (esp_now_init() != ESP_OK) return;
   esp_now_register_recv_cb(rxCb);
-  for (auto& d : devs) if (d.used) addPeer(d.mac);
+  peerN = 0; peerNext = 0;   // esp_now_deinit dropped them; added again on demand
 }
 
-// ---------------------------------------------------------------- flash queue
-static void queueAppend(JsonDocument& d) {
-  if (!devKey.length()) return;   // not registered: nothing to sync to
+// ---------------------------------------------------------------- history log
+static uint32_t lineId(const String& l) {
+  return l.startsWith("{\"id\":") ? strtoul(l.c_str() + 6, nullptr, 10) : 0;
+}
+static void rotateCur(Cur& c) { if (c.part == 0) c.part = 1; else { c.part = 1; c.pos = 0; } }
+static uint32_t logAppend(JsonDocument& r) {
   xSemaphoreTake(fsLock, portMAX_DELAY);
-  File f = LittleFS.open("/q.ndjson", FILE_APPEND);
+  File f = LittleFS.open(LOG0, FILE_APPEND);
+  if (f && f.size() > LOG_PART) {
+    f.close();
+    LittleFS.remove(LOG1); LittleFS.rename(LOG0, LOG1);
+    rotateCur(rpCur); logGen++;
+    f = LittleFS.open(LOG0, FILE_APPEND);
+  }
+  uint32_t id = nextId++;
   if (f) {
-    if (f.size() > QUEUE_MAX_BYTES) {
-      // Full (long time offline): keep the newest by dropping the oldest ~10 %.
-      f.close();
-      File in = LittleFS.open("/q.ndjson", FILE_READ), out = LittleFS.open("/q.tmp", FILE_WRITE);
-      size_t skip = QUEUE_MAX_BYTES / 10, n = 0;
-      while (in.available()) { String l = in.readStringUntil('\n'); n += l.length() + 1; if (n > skip && l.length()) { out.print(l); out.print('\n'); } }
-      in.close(); out.close();
-      LittleFS.remove("/q.ndjson"); LittleFS.rename("/q.tmp", "/q.ndjson");
-      f = LittleFS.open("/q.ndjson", FILE_APPEND);
-    }
-    serializeJson(d, f); f.print('\n'); f.close();
+    f.print("{\"id\":"); f.print(id); f.print(",\"up\":"); f.print((uint32_t)millis());
+    f.print(",\"boot\":"); f.print(bootNo); f.print(",\"r\":"); serializeJson(r, f); f.print("}\n");
+    f.close();
   }
   xSemaphoreGive(fsLock);
+  return id;
 }
-static size_t queueCount() {
+// Up to `max` log lines with id > after, from cursor c onward (oldest first); c moves past them.
+static int logRead(Cur& c, uint32_t after, String* out, int max) {
+  int n = 0;
   xSemaphoreTake(fsLock, portMAX_DELAY);
-  size_t n = 0;
-  File f = LittleFS.open("/q.ndjson", FILE_READ);
-  if (f) { while (f.available()) if (f.read() == '\n') n++; f.close(); }
+  for (;;) {
+    File f = LittleFS.open(c.part ? LOG1 : LOG0, FILE_READ);
+    bool atEnd = true;
+    if (f) {
+      if (c.pos > f.size()) c.pos = 0;
+      f.seek(c.pos);
+      while (n < max && f.available()) {
+        String l = f.readStringUntil('\n'); c.pos = f.position();
+        if (l.length() && lineId(l) > after) out[n++] = l;
+      }
+      atEnd = !f.available(); f.close();
+    }
+    if (n >= max || !atEnd || c.part == 0) break;
+    c.part = 0; c.pos = 0;
+  }
   xSemaphoreGive(fsLock);
   return n;
 }
+// A stored line as the reading itself. A reading taken before the clock was
+// known gets its time now, if the Hub has not restarted since (same boot).
+static String logOut(const String& l, bool withId) {
+  JsonDocument w;
+  if (deserializeJson(w, l)) return "";
+  JsonObject r = w["r"];
+  if (r.isNull()) return "";
+  if (r["ts"].isNull()) {
+    if (timeKnown && (uint32_t)(w["boot"] | 0) == bootNo) r["ts"] = epochOffsetMs + (int64_t)(w["up"] | (uint32_t)0);
+    else r["late"] = true;   // time unknown: the app says so
+  }
+  if (withId) { r["id"] = w["id"]; r["log"] = logTag; }
+  String o; serializeJson(r, o); return o;
+}
+static void logInit() {
+  bootNo = prefs.getUInt("boot", 0) + 1; prefs.putUInt("boot", bootNo);
+  logTag = prefs.getString("ltag", "");
+  if (logTag.length() != 8) { char t[9]; snprintf(t, sizeof t, "%08lx", (unsigned long)esp_random()); logTag = t; prefs.putString("ltag", logTag); }
+  uploadedId = prefs.getUInt("upid", 0);
+  uint32_t mx = 0;
+  for (const char* p : {LOG0, LOG1}) {
+    File f = LittleFS.open(p, FILE_READ);
+    if (!f) continue;
+    while (f.available()) { uint32_t i = lineId(f.readStringUntil('\n')); if (i > mx) mx = i; }
+    f.close();
+    if (mx) break;   // h0 holds the newest; h1 only matters when h0 is empty
+  }
+  nextId = mx + 1;
+  if (uploadedId > mx) { uploadedId = 0; prefs.putUInt("upid", 0); }
+  // Readings queued by firmware before 1.2.1 move into the log, then the old queue goes.
+  if (LittleFS.exists("/q.ndjson")) {
+    File q = LittleFS.open("/q.ndjson", FILE_READ);
+    while (q && q.available()) {
+      String l = q.readStringUntil('\n');
+      JsonDocument d; if (l.length() && !deserializeJson(d, l)) logAppend(d);
+    }
+    if (q) q.close();
+    LittleFS.remove("/q.ndjson");
+  }
+}
+static uint32_t unsent() { return devKey.length() && nextId - 1 > uploadedId ? nextId - 1 - uploadedId : 0; }
 
 // ---------------------------------------------------------------- readings
 static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t* pl) {
   Dev* d = findDev(mac, true);
-  if (!d) return;
+  if (!d) {
+    // Every slot taken: say so (at most once a minute) instead of dropping it silently.
+    static uint32_t saidFull = 0;
+    if (!saidFull || millis() - saidFull > 60000) {
+      saidFull = millis();
+      JsonDocument j; j["t"] = "full"; j["dev"] = macStr(mac); j["max_dev"] = MAX_DEV; sendLine(j);
+    }
+    return;
+  }
   addPeer(mac);
   bool dup = d->kind == h.kind && d->last_seq == h.seq && h.seq != 0;
 
@@ -245,7 +342,9 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     v["soil_raw"] = p.soil_raw;
     d->a = p.dust_ugm3; d->b = p.wbgt_c; d->c = p.soil_pct;
     int k = d - devs;
-    if (!aiNode[k]) aiNode[k] = new gvai::NodeState();
+    // Analytics memory only while there is room; the reading goes out either way.
+    if (!aiNode[k] && ESP.getFreeHeap() > 45000) aiNode[k] = new (std::nothrow) gvai::NodeState();
+    if (aiNode[k]) {
     gvai::NodeOut o = gvai::node(*aiNode[k], hoursNow(), p.dust_ugm3, p.t_air_c, p.rh_pct, p.t_globe_c,
                                  p.wbgt_c, p.soil_pct, h.vbat_mv);
     JsonObject ai = doc["ai"].to<JsonObject>();
@@ -256,6 +355,7 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     setf(ai, "batt_days", o.batt_days); ai["faults"] = o.faults;
     d->wbgt1h = o.wbgt_1h; d->dustOdd = o.dust_unusual; d->faults = o.faults;
     d->heatRising = !isnan(o.wbgt_1h) && o.wbgt_1h >= ALERT_WBGT && p.wbgt_c < ALERT_WBGT;
+    }
   } else if (h.kind == gv::K_TAG) {
     gv::TagPayload p; memcpy(&p, pl, sizeof p);
     JsonArray sp = v["soil_pct"].to<JsonArray>(), sr = v["soil_raw"].to<JsonArray>();
@@ -269,7 +369,8 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     v["has_t"] = (h.flags & gv::F_HAS_DS18B20) != 0;
     d->a = mn; d->b = p.t_soil_c;
     int k = d - devs;
-    if (!aiTag[k]) aiTag[k] = new gvai::TagState();
+    if (!aiTag[k] && ESP.getFreeHeap() > 45000) aiTag[k] = new (std::nothrow) gvai::TagState();
+    if (aiTag[k]) {
     gvai::TagOut o = gvai::tag(*aiTag[k], hoursNow(), p.soil_pct, p.soil_raw, p.t_soil_c, h.vbat_mv);
     JsonObject ai = doc["ai"].to<JsonObject>();
     JsonArray rr = ai["rate_h"].to<JsonArray>();
@@ -278,6 +379,7 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     setf(ai, "batt_days", o.batt_days); ai["faults"] = o.faults;
     d->need = !strcmp(o.need, "now") ? 2 : !strcmp(o.need, "soon") ? 1 : 0;
     d->waterIn = o.water_in_h; d->faults = o.faults;
+    }
   } else if (h.kind == gv::K_PEN) {
     gv::PenPayload p; memcpy(&p, pl, sizeof p);
     v["dt_ms"] = p.dt_ms; v["n"] = p.n; setf(v, "peak_ci_kpa", p.peak_ci_kpa);
@@ -289,10 +391,11 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     ai["compaction"] = o.compaction; ai["stone"] = o.stone; setf(ai, "layer_frac", o.layer_frac); ai["valid"] = o.valid;
     d->stone = o.stone;
   }
-  sendLine(doc);
-  queueAppend(doc);
+  uint32_t id = logAppend(doc);
   String js; serializeJson(doc, js);
-  recent[recentHead] = js; recentId[recentHead] = nextId++; recentHead = (recentHead + 1) % RECENT_MAX;
+  recent[recentHead] = js; recentId[recentHead] = id; recentHead = (recentHead + 1) % RECENT_MAX;
+  doc["id"] = id; doc["log"] = logTag;
+  sendLine(doc);
 }
 
 static void handlePacket(const Rx& r) {
@@ -319,7 +422,9 @@ static void sendHello() {
   d["channel"] = channel; d["key"] = devKey.length() > 0; d["time"] = timeKnown;
   if (WiFi.status() == WL_CONNECTED) d["ip"] = WiFi.localIP().toString(); else d["ip"] = nullptr;
   d["lan_token"] = lanToken;
-  d["queued"] = queueCount();
+  d["queued"] = unsent(); d["log"] = logTag; d["last_id"] = nextId - 1;
+  int used = 0; for (auto& x : devs) if (x.used) used++;
+  d["devices"] = used; d["max_dev"] = MAX_DEV;
   if (isnan(locLat)) d["loc"] = nullptr; else { JsonArray l = d["loc"].to<JsonArray>(); l.add(locLat); l.add(locLon); }
   sendLine(d);
 }
@@ -353,6 +458,12 @@ static void handleCommand(const String& line) {
   String c = d["cmd"] | "";
   if (c == "hello") { sendHello(); sendDevices(); }
   else if (c == "devices") sendDevices();
+  else if (c == "since") {
+    // Replay what the app has not seen, a few lines per loop (radio keeps running).
+    String lg = d["log"] | "";
+    rpSince = lg == logTag ? (uint32_t)(d["id"] | 0) : 0;
+    rpCur = Cur(); rpOn = true;
+  }
   else if (c == "time") {
     int64_t ms = d["ms"] | (int64_t)0;
     if (ms > 1600000000000LL) { epochOffsetMs = ms - (int64_t)millis(); timeKnown = true; ackApp("time", true, "clock set"); }
@@ -386,10 +497,15 @@ static void handleCommand(const String& line) {
   }
   else if (c == "forget") {
     prefs.clear(); wifiSsid = wifiPass = devKey = devName = apiUrl = ""; locLat = locLon = NAN;
-    xSemaphoreTake(fsLock, portMAX_DELAY); LittleFS.remove("/q.ndjson"); xSemaphoreGive(fsLock);
+    xSemaphoreTake(fsLock, portMAX_DELAY);
+    LittleFS.remove("/q.ndjson"); LittleFS.remove(LOG0); LittleFS.remove(LOG1);
+    xSemaphoreGive(fsLock);
+    nextId = 1; uploadedId = 0; rpOn = false; upCur = Cur(); rpCur = Cur(); logGen++;
+    { char t[9]; snprintf(t, sizeof t, "%08lx", (unsigned long)esp_random()); logTag = t; prefs.putString("ltag", logTag); }
+    prefs.putUInt("boot", bootNo);
     lanToken = newToken(); prefs.putString("ltok", lanToken);   // anyone who had the old token loses access
     for (auto& x : recent) x = "";
-    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and queue cleared; new LAN token");
+    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and stored readings cleared; new LAN token");
   }
   else ackApp(c.c_str(), false, "unknown command");
 }
@@ -421,21 +537,19 @@ static void uploadTask(void*) {
     if (!devKey.length() || WiFi.status() != WL_CONNECTED || millis() - last < UPLOAD_EVERY_MS) continue;
     last = millis();
 
-    // Read the oldest batch. Readings without a time get the upload time
-    // minus nothing: the server stamps them with its receive time and marks
-    // them "time from server", which the app shows.
-    String lines[UPLOAD_BATCH]; int n = 0; size_t used = 0;
-    xSemaphoreTake(fsLock, portMAX_DELAY);
-    File f = LittleFS.open("/q.ndjson", FILE_READ);
-    if (f) { while (f.available() && n < UPLOAD_BATCH) { String l = f.readStringUntil('\n'); used += l.length() + 1; if (l.length()) lines[n++] = l; } f.close(); }
-    xSemaphoreGive(fsLock);
-    if (!n) continue;
+    // The oldest readings not yet sent, straight from the history log.
+    String lines[UPLOAD_BATCH];
+    uint32_t gen0 = logGen;
+    Cur c = upCur;
+    int n = logRead(c, uploadedId, lines, UPLOAD_BATCH);
+    if (!n) { if (logGen == gen0) upCur = c; continue; }
 
     // lan_ip / lan_token ride inside the signed body, so the owner's app can
     // find and read this Hub directly on the same network.
     String body = "{\"device\":\"" + devName + "\",\"fw\":\"" + FW + "\",\"lan_ip\":\"" +
                   WiFi.localIP().toString() + "\",\"lan_token\":\"" + lanToken + "\",\"readings\":[";
-    for (int i = 0; i < n; i++) { if (i) body += ','; body += lines[i]; }
+    bool firstR = true;
+    for (int i = 0; i < n; i++) { String o = logOut(lines[i], false); if (!o.length()) continue; if (!firstR) body += ','; firstR = false; body += o; }
     body += "]}";
 
     // TLS without certificate pinning: readings are not secret, and every
@@ -453,13 +567,8 @@ static void uploadTask(void*) {
     http.end();
     JsonDocument j; j["t"] = "sync"; j["code"] = code; j["sent"] = n; sendLine(j);
     if (code >= 200 && code < 300) {
-      // Drop the lines we just sent (new ones may have been appended meanwhile).
-      xSemaphoreTake(fsLock, portMAX_DELAY);
-      File in = LittleFS.open("/q.ndjson", FILE_READ), out = LittleFS.open("/q.tmp", FILE_WRITE);
-      if (in && out) { in.seek(used); while (in.available()) out.write(in.read()); }
-      if (in) in.close(); if (out) out.close();
-      LittleFS.remove("/q.ndjson"); LittleFS.rename("/q.tmp", "/q.ndjson");
-      xSemaphoreGive(fsLock);
+      uploadedId = lineId(lines[n - 1]); prefs.putUInt("upid", uploadedId);
+      upCur = logGen == gen0 ? c : Cur();   // the files rotated meanwhile: find our place by id
     } else if (code == 401 || code == 403) {
       // Key revoked or wrong: stop retrying until the app sends a new one.
       devKey = "";
@@ -481,7 +590,7 @@ static void cors() {
 }
 static void webHello() {
   cors();
-  String b = "{\"hub\":\"" + hubId + "\",\"fw\":\"" + FW + "\",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
+  String b = "{\"hub\":\"" + hubId + "\",\"fw\":\"" + FW + "\",\"log\":\"" + logTag + "\",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
   web.send(200, "application/json", b);
 }
 static void webReadings() {
@@ -493,16 +602,33 @@ static void webReadings() {
   for (size_t i = 0; ok && i < 32; i++) diff |= (uint8_t)(t[i] ^ lanToken[i]);
   if (!ok || diff) { web.send(401, "application/json", "{\"error\":\"token\"}"); return; }
   uint32_t since = web.hasArg("since") ? strtoul(web.arg("since").c_str(), nullptr, 10) : 0;
-  String b = "{\"hub\":\"" + hubId + "\",\"next\":" + String(nextId) + ",\"readings\":[";
-  bool first = true;
-  for (int k = 0; k < RECENT_MAX; k++) {            // oldest first
-    int i = (recentHead + k) % RECENT_MAX;
-    if (!recent[i].length() || recentId[i] <= since) continue;
-    if (!first) b += ',';
-    first = false;
-    b += "{\"id\":" + String(recentId[i]) + ",\"r\":" + recent[i] + "}";
+  if (web.hasArg("log") && web.arg("log") != logTag) since = 0;   // the Hub was cleared
+  uint32_t oldestMem = 0;
+  for (int k = 0; k < RECENT_MAX; k++) if (recent[k].length() && (!oldestMem || recentId[k] < oldestMem)) oldestMem = recentId[k];
+  String b = "{\"hub\":\"" + hubId + "\",\"log\":\"" + logTag + "\",\"next\":" + String(nextId) + ",\"readings\":[";
+  bool first = true, more = false;
+  if (oldestMem && since + 1 >= oldestMem) {
+    for (int k = 0; k < RECENT_MAX; k++) {            // oldest first
+      int i = (recentHead + k) % RECENT_MAX;
+      if (!recent[i].length() || recentId[i] <= since) continue;
+      if (!first) b += ',';
+      first = false;
+      b += "{\"id\":" + String(recentId[i]) + ",\"r\":" + recent[i] + "}";
+    }
+  } else {
+    // Older than memory holds: page through the log, 60 at a time.
+    static String page[60]; Cur c;
+    int n = logRead(c, since, page, 60);
+    more = n == 60;
+    for (int i = 0; i < n; i++) {
+      String o = logOut(page[i], false); if (!o.length()) continue;
+      if (!first) b += ',';
+      first = false;
+      b += "{\"id\":" + String(lineId(page[i])) + ",\"r\":" + o + "}";
+      page[i] = "";
+    }
   }
-  b += "]}";
+  b += "],\"more\":" + String(more ? "true" : "false") + "}";
   web.send(200, "application/json", b);
 }
 static void webStart() {
@@ -606,8 +732,12 @@ void setup() {
   locLat = prefs.getDouble("lat", NAN); locLon = prefs.getDouble("lon", NAN);
   lanToken = prefs.getString("ltok", "");
   if (lanToken.length() != 32) { lanToken = newToken(); prefs.putString("ltok", lanToken); }
+  logInit();
 
-  uint8_t m[6]; WiFi.mode(WIFI_STA); WiFi.macAddress(m);
+  // The ID comes from the chip's own MAC (eFuse). WiFi.macAddress() read
+  // all zeros here on core 3.x - the interface had not started yet - so
+  // every Hub called itself hub-000000 (found flashing a DevKit, 2026-12-07).
+  uint8_t m[6]; WiFi.mode(WIFI_STA); esp_read_mac(m, ESP_MAC_WIFI_STA);
   char id[16]; snprintf(id, sizeof id, "hub-%02x%02x%02x", m[3], m[4], m[5]); hubId = id;
 
   startWifi();
@@ -640,6 +770,17 @@ void loop() {
     sendHello();
   }
   if (webUp) web.handleClient();
+
+  if (rpOn) {
+    String bl[6];
+    int n = logRead(rpCur, rpSince, bl, 6);
+    for (int i = 0; i < n; i++) {
+      String o = logOut(bl[i], true);
+      if (o.length()) { Serial.print(o); Serial.write('\n'); }
+      rpSince = lineId(bl[i]);
+    }
+    if (n < 6) { rpOn = false; JsonDocument j; j["t"] = "replay_done"; j["last"] = nextId - 1; j["log"] = logTag; sendLine(j); }
+  }
 
   updateDisplay();
   delay(5);

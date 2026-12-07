@@ -3938,6 +3938,11 @@ window.addEventListener("DOMContentLoaded",()=>{
 .gvf-flash header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
 .gvf-flash h2{margin:0;font-size:21px}
 .gvf-mods{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin:14px 0}
+.gvf-plan-row{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;align-items:center;padding:7px 0;border-top:1px solid rgba(255,255,255,.07)}
+.gvf-plan-row>div:first-child b{display:block;font-size:12.5px}.gvf-plan-row>div:first-child span{font-size:11px;opacity:.7;line-height:1.35}
+.gvf-step{display:flex;align-items:center;gap:6px}.gvf-step b{min-width:22px;text-align:center;font-size:13px}.gvf-step .gv-mini{min-width:28px;padding:3px 0}
+.gvf-plan-got{font-size:11px;opacity:.75;white-space:nowrap}.gvf-plan-got.ok{color:#3ecf8e;opacity:1}
+.gvf-addmod{margin:8px 0;padding:10px 12px;border:1px solid rgba(62,207,142,.35);border-radius:10px;font-size:12px;line-height:1.5}.gvf-addmod ol{margin:6px 0 8px 18px;padding:0}
 .gvf-mod{border:1.5px solid var(--line);border-radius:12px;padding:11px 12px;cursor:pointer;background:var(--bg2)}
 .gvf-mod.on{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 25%,transparent)}
 .gvf-mod b{display:block;font-size:13.5px}.gvf-mod span{display:block;font-size:11.5px;color:var(--ink-soft);margin-top:3px}
@@ -13999,11 +14004,28 @@ GV.field = (() => {
       // The LAN token is remembered (for reading this Hub over Wi-Fi) and never shown.
       if (m.hub) rememberLan(m.hub, m.ip, m.lan_token);
       F.hub = Object.assign({}, m); delete F.hub.lan_token;
+      /* Catch up. Hub firmware 1.2.1+ keeps every reading on its own flash
+         (Wi-Fi or not), numbered; ask for whatever this app has not seen. */
+      if (src === "usb" && m.log && F.connected && !F.replay) {
+        const seen = seenGet(m.hub, m.log);
+        F.replay = { n: 0, from: seen };
+        send({ cmd: "since", id: seen, log: m.log });
+      }
       repaintSoon(); return true;
     }
     if (m.t === "devices") { F.devices = Array.isArray(m.list) ? m.list : []; repaintSoon(); return true; }
     if (m.t === "ack") { if (m.msg) note((m.ok ? "Hub: " : "Hub refused: ") + m.msg); return true; }
+    if (m.t === "replay_done") {
+      const n = F.replay ? F.replay.n : 0;
+      F.replay = null;
+      note(n ? "Caught up: " + n + " reading" + (n > 1 ? "s" : "") + " the Hub stored while this app was away." : "Up to date with the Hub.");
+      return true;
+    }
     if (m.t === "paired") { note("New device paired with the Hub: " + shortId(m.dev)); return true; }
+    if (m.t === "full") {
+      note("This Hub is full: it looks after up to " + (m.max_dev || 48) + " modules, and " + shortId(m.dev) + " was turned away. Add another Hub for the rest of the land (Your kit for this land, below).");
+      return true;
+    }
     if (m.t === "sync") {
       F.sync = m.code >= 200 && m.code < 300 ? "Hub uploaded " + m.sent + " readings to your account (" + when(Date.now()) + ")"
              : "Hub upload failed (HTTP " + m.code + "). It keeps the readings and tries again every minute.";
@@ -14016,9 +14038,16 @@ GV.field = (() => {
     e.kind = m.kind;
     if (src === "sim") e.sim = true;
     const ts = m.ts && m.ts > 1.6e12 ? +m.ts : Date.now();
+    // The Hub's own number for this reading (firmware 1.2.1+): the same reading
+    // can arrive live, again in a catch-up, and again from the account.
+    const hid = m.id && m.log && m.hub ? m.hub + ":" + m.log + ":" + m.id : null;
+    if (hid) seenBump(m.hub, m.log, +m.id);
+    if (F.replay && src === "usb") F.replay.n++;
+    if (hid && e.rows.some(r => r.hid === hid)) { if (F.replay && src === "usb") F.replay.n--; return false; }
     // The same reading arrives live over USB and again from the account.
-    if (e.rows.some(r => r.seq === m.seq && Math.abs(r.ts - ts) < 120000)) return false;
-    e.rows.push({ ts, tsSrc: m.ts ? "hub" : (src === "cloud" ? "server" : "app"), seq: m.seq,
+    if (e.rows.some(r => r.seq === m.seq && Math.abs(r.ts - ts) < 120000)) { if (F.replay && src === "usb") F.replay.n--; return false; }
+    e.rows.push({ ts, hid: hid || undefined,
+                  tsSrc: m.ts ? "hub" : m.late ? "arrival (the Hub's clock was not set when it measured this)" : (src === "cloud" ? "server" : "app"), seq: m.seq,
                   cal: !!m.cal, vbat: m.vbat_mv || 0, v: m.v, src,
                   ai: m.ai && typeof m.ai === "object" && !Array.isArray(m.ai) ? m.ai : undefined,
                   lat: isFinite(m.lat) ? +m.lat : undefined, lon: isFinite(m.lon) ? +m.lon : undefined });
@@ -14048,7 +14077,7 @@ GV.field = (() => {
       const port = await navigator.serial.requestPort({});
       await port.open({ baudRate: 115200 });
       F.port = port; F.connected = true; F.writer = port.writable.getWriter();
-      readLoop(port);
+      F.loop = readLoop(port);
       await send({ cmd: "time", ms: Date.now() });
       const l = kitLoc();
       if (l) await send({ cmd: "loc", lat: l.lat, lon: l.lon });
@@ -14086,11 +14115,16 @@ GV.field = (() => {
     if (F.port === port) { F.connected = false; F.hub = null; F.writer = null; repaintSoon(); }
   }
   async function disconnect() {
-    F.connected = false;
+    F.connected = false; F.replay = null;
     try { if (F.reader) await F.reader.cancel(); } catch (e) {}
+    // Let the read loop let go of the port before closing it: closing a port
+    // whose reader is still locked fails, and the port stays open (the
+    // flasher then cannot open it).
+    try { if (F.loop) await Promise.race([F.loop, new Promise(r => setTimeout(r, 1500))]); } catch (e) {}
+    try { if (F.reader) F.reader.releaseLock(); } catch (e) {}
     try { if (F.writer) F.writer.releaseLock(); } catch (e) {}
     try { if (F.port) await F.port.close(); } catch (e) {}
-    F.port = F.reader = F.writer = null; F.hub = null;
+    F.port = F.reader = F.writer = F.loop = null; F.hub = null;
     repaintSoon();
   }
 
@@ -14117,6 +14151,17 @@ GV.field = (() => {
      uploads). Plain http to a private address: skipped on the https web
      build, which the browser would block anyway. */
   const LAN = { since: {}, ok: {}, err: {}, busy: false, again: false };
+  /* The last reading number seen from each Hub's log, per account. */
+  function seenGet(hub, log) { const m = store.get(sk("seen"), {}); return m[hub] && m[hub].log === log ? +m[hub].id || 0 : 0; }
+  let seenT = 0, seenPend = null;
+  function seenBump(hub, log, id) {
+    if (!seenPend) seenPend = store.get(sk("seen"), {});
+    const cur = seenPend[hub];
+    if (!cur || cur.log !== log) seenPend[hub] = { log, id };
+    else if (id > cur.id) cur.id = id;
+    else return;
+    clearTimeout(seenT); seenT = setTimeout(() => { store.set(sk("seen"), seenPend); seenPend = null; }, 800);
+  }
   const lanMap = () => store.get(sk("lan"), {});
   function rememberLan(hub, ip, token) {
     if (!acct() || !/^hub-[0-9a-f]{6}$/.test(String(hub || ""))) return;
@@ -14137,12 +14182,13 @@ GV.field = (() => {
       for (const hub of Object.keys(m)) {
         const t = m[hub], host = (t.manual || t.ip || "").trim();
         if (!host || !t.token) continue;
-        for (let pass = 0; pass < 2; pass++) {
+        for (let pass = 0; pass < 40; pass++) {
+          if (LAN.since[hub] == null && LAN.log && LAN.log[hub]) LAN.since[hub] = seenGet(hub, LAN.log[hub]);
           const since = LAN.since[hub] || 0;
           let j = null, status = 0;
           try {
             const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 4000);
-            const r = await fetch("http://" + host + "/api/readings?since=" + since,
+            const r = await fetch("http://" + host + "/api/readings?since=" + since + (LAN.log && LAN.log[hub] ? "&log=" + LAN.log[hub] : ""),
               { headers: { "X-GV-Token": t.token }, signal: ctl.signal, cache: "no-store" });
             clearTimeout(to);
             status = r.status;
@@ -14151,14 +14197,18 @@ GV.field = (() => {
           if (status === 401) { LAN.err[hub] = "the Hub at " + host + " refused this app's key (it was cleared). Connect it by USB once to pick up the new one."; break; }
           if (!j) { LAN.err[hub] = "not reachable at " + host + ". Is this computer on the same Wi-Fi or hotspot as the Hub?"; break; }
           if (j.hub && j.hub !== hub) { LAN.err[hub] = "a different Hub (" + j.hub + ") answers at " + host; break; }
-          // The Hub restarted and counts from 1 again: read everything it has.
-          if (since && +j.next - 1 < since) { LAN.since[hub] = 0; continue; }
+          if (!LAN.log) LAN.log = {};
+          // The Hub's log was cleared (new tag), or an older Hub restarted and counts from 1 again.
+          if (j.log && LAN.log[hub] && j.log !== LAN.log[hub]) { LAN.log[hub] = j.log; LAN.since[hub] = 0; continue; }
+          if (j.log) LAN.log[hub] = j.log;
+          if (!j.log && since && +j.next - 1 < since) { LAN.since[hub] = 0; continue; }
           let mx = since;
           for (const x of (j.readings || [])) {
-            if (x && x.r) ingest(Object.assign({}, x.r, { t: "reading" }), "wifi");
+            if (x && x.r) ingest(Object.assign({}, x.r, { t: "reading" }, j.log ? { id: x.id, log: j.log, hub: j.hub || hub } : {}), "wifi");
             if (x && x.id > mx) mx = x.id;
           }
           LAN.since[hub] = mx; LAN.ok[hub] = Date.now(); delete LAN.err[hub];
+          if (j.more) continue;    // a catch-up: the Hub pages through what it stored
           break;
         }
       }
@@ -14538,6 +14588,97 @@ GV.field = (() => {
       `<div class="gv-briefbtns" style="margin-top:8px"><button class="gv-mini" data-f="place" data-dev="${esc(dev)}">Place at the selected point</button>` +
       `<button class="gv-mini" data-f="rename" data-dev="${esc(dev)}">Rename</button></div></div>`;
   }
+  /* ---------- your kit for this land ----------
+     How many modules a site needs grows with the land. These are PLANNING
+     RULES, stated on screen and editable with the steppers - not
+     measurements. Radio reach is the reason for more Hubs: an ESP32's
+     on-board antenna is quoted at a few hundred metres in open air, and
+     much less through trees and walls, so a cautious ~80 m is assumed. */
+  const PLAN_RULE = { hubHa: 2, hubMax: 48, nodeHa: 1, tagHa: 0.25, tagAEvery: 4 };
+  const PLAN_KINDS = [
+    ["hub", "Hub", "receives every module by radio, shows alerts, uploads over Wi-Fi"],
+    ["node", "Field Node", "dust, heat stress (WBGT), light, air and soil at one spot"],
+    ["tag_a", "Sapling Tag A", "soil wetness at 3 depths + soil temperature, beside a sapling"],
+    ["tag_b", "Sapling Tag B", "soil wetness at 3 depths, beside a sapling"],
+    ["pen", "Penetrometer", "hand-held; checks soil compaction where you plant"]
+  ];
+  function planSuggest(ha) {
+    ha = Math.max(0.01, +ha || 0);
+    const R = PLAN_RULE;
+    const node = Math.max(1, Math.ceil(ha / R.nodeHa));
+    const tags = Math.max(2, Math.ceil(ha / R.tagHa));
+    const tag_a = Math.max(1, Math.ceil(tags / R.tagAEvery)), tag_b = tags - tag_a;
+    const pen = 1;
+    const hub = Math.max(1, Math.ceil(ha / R.hubHa), Math.ceil((node + tags + pen) / R.hubMax));
+    return { hub, node, tag_a, tag_b, pen };
+  }
+  const planGet = () => store.get(sk("plan"), null);
+  const planSet = p => { store.set(sk("plan"), p); repaintSoon(); };
+  function siteHa() {
+    const p = GV.design && GV.design.plot;
+    return p && p.area_m2 > 0 ? p.area_m2 / 10000 : null;
+  }
+  function hubsNeeded(p) {
+    const mods = p.counts.node + p.counts.tag_a + p.counts.tag_b + p.counts.pen;
+    return { byLand: Math.max(1, Math.ceil(p.ha / PLAN_RULE.hubHa)), bySlots: Math.max(1, Math.ceil(mods / PLAN_RULE.hubMax)), mods };
+  }
+  function reporting(all) {
+    const n = { hub: 0, node: 0, tag_a: 0, tag_b: 0, pen: 0 }, hubs = new Set();
+    for (const dev of Object.keys(all)) {
+      const e = all[dev]; if (e.sim || !e.rows || !e.rows.length) continue;
+      const last = e.rows[e.rows.length - 1];
+      if (last.hub) hubs.add(last.hub);
+      if (e.kind === "tag") n[last.v && last.v.has_t ? "tag_a" : "tag_b"]++;
+      else if (n[e.kind] != null) n[e.kind]++;
+    }
+    if (F.hub && F.hub.hub) hubs.add(F.hub.hub);
+    Object.keys(lanMap()).forEach(h => hubs.add(h));
+    n.hub = hubs.size;
+    return n;
+  }
+  function planHtml(all) {
+    const p = planGet(), site = siteHa();
+    const head = `<div class="section"><h3>Your kit for this land</h3>`;
+    const sizeRow = (ha) => `<div class="gvf-cal"><label style="font-size:12px">Land size <input type="number" min="0.01" step="0.1" id="gvfPlanHa" value="${ha != null ? +(+ha).toFixed(2) : ""}" placeholder="hectares" style="width:80px"> ha</label>` +
+      `<button class="gv-mini" data-f="planha">${p ? "Update" : "Plan my kit"}</button>` +
+      (site ? `<button class="gv-mini" data-f="plansite">Use my drawn site (${nf(site, 2)} ha)</button>` : "") + `</div>`;
+    if (!p) {
+      return head + `<p class="gv-src">Bigger land needs more modules. Enter the size of your land, or draw your site in the Studio, and Green Vision suggests how many of each module to use. You can then add as many more as you like.</p>` +
+        sizeRow(site) + `</div>`;
+    }
+    const got = reporting(all), hn = hubsNeeded(p), sg = planSuggest(p.ha);
+    const rows = PLAN_KINDS.map(([k, label, what]) => {
+      const c = p.counts[k] || 0, r = got[k] || 0;
+      return `<div class="gvf-plan-row"><div><b>${esc(label)}</b><span>${esc(what)}</span></div>` +
+        `<div class="gvf-step"><button class="gv-mini" data-f="planminus" data-k="${k}" aria-label="One fewer ${esc(label)}"${c <= 0 ? " disabled" : ""}>−</button><b>${c}</b>` +
+        `<button class="gv-mini" data-f="planplus" data-k="${k}" aria-label="One more ${esc(label)}">+</button></div>` +
+        `<span class="gvf-plan-got${c && r >= c ? " ok" : ""}">${r} of ${c} ${k === "hub" ? "seen" : "reporting"}</span>` +
+        `<button class="gv-mini" data-f="addmod" data-k="${k}">Add one</button>` +
+        `</div>`;
+    }).join("");
+    const need = Math.max(hn.byLand, hn.bySlots);
+    const short = p.counts.hub < need;
+    const total = hn.mods + p.counts.hub;
+    return head + sizeRow(p.ha) +
+      `<p class="gv-src">Planned for ${nf(p.ha, 2)} ha: ${total} modules. Suggested for this size: ${sg.hub} Hub${sg.hub > 1 ? "s" : ""}, ${sg.node} Field Node${sg.node > 1 ? "s" : ""}, ${sg.tag_a + sg.tag_b} Sapling Tags (${sg.tag_a} A, ${sg.tag_b} B), 1 Penetrometer. <button class="gv-mini" data-f="plansuggest">Use the suggestion</button></p>` +
+      rows +
+      (short ? `<p class="gvf-msg bad">Not enough Hubs: ${hn.mods} modules need ${hn.bySlots} (each Hub looks after up to ${PLAN_RULE.hubMax}) and ${nf(p.ha, 2)} ha needs about ${hn.byLand} (one per ${PLAN_RULE.hubHa} ha). Add ${need - p.counts.hub} more.</p>` : "") +
+      (F.addmod ? addModHtml(F.addmod) : "") +
+      `<p class="gv-src">Planning rules, not measurements: one Field Node per ${PLAN_RULE.nodeHa} ha, one Sapling Tag per ${PLAN_RULE.tagHa} ha (a 50 × 50 m block; every ${PLAN_RULE.tagAEvery}th one a Tag A for soil temperature), one Hub per ${PLAN_RULE.hubHa} ha with every module within about 80 m of a Hub (ESP-NOW radio through trees and walls), and up to ${PLAN_RULE.hubMax} modules per Hub (Hub firmware 1.2.1 or newer; older Hubs take 16). Change any number with − and +.</p>` +
+      `</div>`;
+  }
+  function addModHtml(k) {
+    const lbl = (PLAN_KINDS.find(x => x[0] === k) || [k, k])[1];
+    const steps = k === "hub"
+      ? [`Flash it: <button class="gv-mini" data-f="flashmod" data-k="hub">Flash a Hub</button>`,
+         `Plug it into this computer and press Connect the Hub (USB). Give it your Wi-Fi and register it to your account, so its readings reach you from anywhere.`,
+         `Put it within about 80 m of the modules it should look after. Each module reports to the Hub it paired with.`]
+      : [`Flash it: <button class="gv-mini" data-f="flashmod" data-k="${k}">Flash a ${esc(lbl)}</button>`,
+         `Switch it on near its Hub. It finds the Hub by itself and pairs on its first report (press its reset button to report now). The Hub says "New device paired".`,
+         `It appears under Devices. Press Rename to name it, then click its spot on the map and press Place at the selected point.`];
+    return `<div class="gvf-addmod"><b>Add a ${esc(lbl)}</b><ol>${steps.map(t => `<li>${t}</li>`).join("")}</ol>` +
+      `<button class="gv-mini" data-f="addmodclose">Done</button></div>`;
+  }
   function setupHtml(all) {
     const devs = Object.keys(all).filter(d => !all[d].sim);
     const cal = devs.map(dev => {
@@ -14554,10 +14695,23 @@ GV.field = (() => {
       `<p class="gv-src">Each step is queued on the Hub and carried out the next time that device reports: within 5 minutes for the Field Node and 15 for a Tag (press its reset button to report now). The Penetrometer does it on its next push: push once, let go, and while its light blinks fast for 10 seconds leave it untouched (zero) or rest the weight on the knob.</p>` +
       `<div class="gv-briefbtns"><button class="gv-mini" data-f="loc">Kit location = the selected point</button><button class="gv-mini" data-f="devices">Refresh the device list</button></div>` +
       (cal || `<p class="gv-src">No devices have reported yet.</p>`) +
-      `<h3 style="margin-top:14px">Wi-Fi</h3>` +
-      `<p class="gv-src">On Wi-Fi (a router or a phone hotspot) the Hub does two things: this app reads it directly whenever this computer is on the same network, and, once registered, it uploads readings to your account so they reach every computer you sign in on. The Wi-Fi password is written to the Hub only; this app does not keep it.</p>` +
-      `<div class="gvf-cal"><input type="text" placeholder="Wi-Fi name" id="gvfSsid" autocomplete="off" style="width:130px"><input type="password" placeholder="password" id="gvfPass" autocomplete="off" style="width:110px"><button class="gv-mini" data-f="wifi">Send to Hub</button><button class="gv-mini" data-f="wifioff">Wi-Fi off</button></div>` +
-      `<div class="gv-briefbtns"><button class="gv-mini" data-f="register">Register this Hub to my account</button><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi and key</button></div>` +
+      `<div class="gv-briefbtns" style="margin-top:12px"><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi, key and stored readings</button></div>` +
+      `</div>`;
+  }
+  /* Wi-Fi, right after the Hub is plugged in: its name and password go to
+     the Hub (this app does not keep the password). */
+  function wifiHtml() {
+    const h = F.hub || {};
+    const on = h.wifi === "ok", trying = h.wifi === "connecting";
+    const state = on ? `On Wi-Fi${h.ip ? " at " + esc(h.ip) : ""}.` : trying ? "Joining the Wi-Fi…" : "Not on Wi-Fi.";
+    const store1 = h.fw && vlt(h.fw, "1.2.1")
+      ? `This Hub has firmware ${esc(h.fw)}: update it (Flash firmware…) to 1.2.1 so it keeps readings while offline and this app catches up by itself.`
+      : `The Hub keeps every reading on its own memory (about 2,500) when there is no Wi-Fi${h.queued ? `; ${h.queued} are waiting to upload to your account` : ""}. When Wi-Fi is back it uploads them by itself, and this app catches up whenever you plug the Hub in or share its Wi-Fi.`;
+    return `<div class="section"><h3>Wi-Fi</h3>` +
+      `<p style="margin:0 0 6px;font-size:12.5px">${state}${h.key ? " Registered to your account." : ""}</p>` +
+      `<div class="gvf-cal"><input type="text" placeholder="Wi-Fi or hotspot name" id="gvfSsid" autocomplete="off" style="width:150px"><input type="password" placeholder="password" id="gvfPass" autocomplete="off" style="width:120px"><button class="gv-mini gv-mini-ai" data-f="wifi">Save to Hub</button>${on || trying ? `<button class="gv-mini" data-f="wifioff">Wi-Fi off</button>` : ""}</div>` +
+      (h.key ? "" : `<div class="gv-briefbtns"><button class="gv-mini" data-f="register">Register this Hub to my account</button></div><p class="gv-src">Registering lets the Hub upload to your account over Wi-Fi, so readings reach every computer you sign in on.</p>`) +
+      `<p class="gv-src">${store1}</p>` +
       (F.sync ? `<p class="gv-src">${esc(F.sync)}</p>` : "") + `</div>`;
   }
   function draw() {
@@ -14573,7 +14727,7 @@ GV.field = (() => {
     const block = serialBlocker();
     const h = F.hub;
     const hubLine = F.connected
-      ? (h ? `Hub <b>${esc(h.hub)}</b> connected · firmware ${esc(h.fw)} · Wi-Fi ${esc(h.wifi)}${h.key ? " · registered" : ""}${h.queued ? " · " + h.queued + " readings waiting to upload" : ""}${h.time ? "" : " · clock not set"}`
+      ? (h ? `Hub <b>${esc(h.hub)}</b> connected · firmware ${esc(h.fw)} · Wi-Fi ${esc(h.wifi)}${h.max_dev ? " · " + (h.devices || 0) + " of " + h.max_dev + " modules" : ""}${h.key ? " · registered" : ""}${h.queued ? " · " + h.queued + " readings waiting to upload" : ""}${h.time ? "" : " · clock not set"}`
            : "Port open, waiting for the Hub to say hello…")
       : "Hub not connected.";
     const loc = kitLoc();
@@ -14590,6 +14744,8 @@ GV.field = (() => {
       lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
       (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") + `</div>` +
+      (F.connected && F.hub ? wifiHtml() : "") +
+      planHtml(all) +
       `<div class="section"><h3>Show on the map</h3><div class="gvf-seg">` +
         `<button data-f="layer" data-k=""${F.show ? "" : ' class="on"'}>Devices only</button>` +
         LAYER_KEYS.map(k => `<button data-f="layer" data-k="${k}"${F.show === k ? ' class="on"' : ""}>${esc(METRIC[k].label)}</button>`).join("") +
@@ -14631,6 +14787,25 @@ GV.field = (() => {
           pollLan(); return repaintSoon();
         }
         if (!unlocked()) return note("Sign in and activate your field kit first");
+        if (f === "planha" || f === "plansite") {
+          const ha = f === "plansite" ? siteHa() : +((document.getElementById("gvfPlanHa") || {}).value);
+          if (!(ha > 0) || ha > 100000) return note("Enter the land size in hectares (1 ha = 10,000 m², about 2.5 acres)");
+          const old = planGet();
+          return planSet({ ha, counts: old ? old.counts : planSuggest(ha), at: Date.now() });
+        }
+        if (f === "plansuggest") { const p = planGet(); if (p) planSet({ ...p, counts: planSuggest(p.ha) }); return; }
+        if (f === "planplus" || f === "planminus") {
+          const p = planGet(); if (!p) return;
+          const k = el.dataset.k, c = Math.max(0, (p.counts[k] || 0) + (f === "planplus" ? 1 : -1));
+          return planSet({ ...p, counts: { ...p.counts, [k]: c } });
+        }
+        if (f === "addmod") {
+          const p = planGet(), k = el.dataset.k;
+          if (p) store.set(sk("plan"), { ...p, counts: { ...p.counts, [k]: (p.counts[k] || 0) + 1 } });
+          F.addmod = k; return repaintSoon();
+        }
+        if (f === "addmodclose") { F.addmod = null; return repaintSoon(); }
+        if (f === "flashmod") return openFlasher(el.dataset.k);
         if (f === "connect") return connect();
         if (f === "disconnect") return disconnect();
         if (f === "demo") return demo();
@@ -14698,7 +14873,34 @@ GV.field = (() => {
      parts are written separately so the NVS sector, where each module keeps
      its calibration and pairing, survives a re-flash. */
   let FL = null;
+  /* Firmware newer than the installed app. A studio patch carries the
+     firmware list (GV_FW: versions, sizes, SHA-256) inside the page, and the
+     files sit on the same Pages site the patch came from. The copy shipped
+     with the app is used when it matches the list; otherwise the file is
+     downloaded. Either way runFlash writes nothing whose size and SHA-256
+     differ from the list. */
   async function loadFw(name) {
+    const W = window.GV_FW;
+    if (W && W.manifest && W.base) {
+      if (name === "manifest.json") return new TextEncoder().encode(JSON.stringify(W.manifest));
+      const [mod, file] = String(name).split("/");
+      const m = W.manifest.modules && W.manifest.modules[mod];
+      const part = m && m.parts.find(x => x.file === file);
+      if (part) {
+        try {
+          const local = await loadFwLocal(name);
+          if (local.length === part.size && await sha256Hex(local) === part.sha256) return local;
+        } catch (e) { /* not shipped, or an older one: download */ }
+        let r;
+        try { r = await fetch(W.base.replace(/\/+$/, "") + "/" + name, { cache: "no-store" }); }
+        catch (e) { throw new Error("could not download " + name + ": firmware newer than this app needs the internet once"); }
+        if (!r.ok) throw new Error("could not download " + name + " (HTTP " + r.status + ")");
+        return new Uint8Array(await r.arrayBuffer());
+      }
+    }
+    return loadFwLocal(name);
+  }
+  async function loadFwLocal(name) {
     const Dk = window.__GV_DESKTOP__;
     if (Dk && Dk.firmware) {
       const r = await Dk.firmware(name);
@@ -14719,14 +14921,24 @@ GV.field = (() => {
       sc.onerror = () => { sc.remove(); rej(new Error("esptool.js is missing from this build")); };
       document.head.appendChild(sc);
     });
-    return one("esptool.js").catch(() => one("vendor/esptool.js"));
+    /* A studio patch runs from its own folder, where esptool.js is not
+       beside it; the patch carries a copy inside the page instead. */
+    const embedded = () => {
+      const el = document.getElementById("gvEsptoolSrc");
+      if (!el) return Promise.reject(new Error("esptool.js is missing from this build"));
+      const bin = atob(el.textContent.trim()), u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([u8], { type: "text/javascript" }));
+      return one(url).finally(() => URL.revokeObjectURL(url));
+    };
+    return one("esptool.js").catch(embedded).catch(() => one("vendor/esptool.js"));
   }
   const hex = n => "0x" + Number(n).toString(16);
   async function sha256Hex(u8) {
     const d = await crypto.subtle.digest("SHA-256", u8);
     return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
   }
-  async function openFlasher() {
+  async function openFlasher(pre) {
     if (!unlocked()) { note("Sign in and activate your field kit first"); return GV.ui.field(); }
     closeFlasher();
     const wrap = document.createElement("div");
@@ -14744,7 +14956,12 @@ GV.field = (() => {
     document.body.appendChild(wrap);
     FL = { wrap, man: null, mod: null, busy: false };
     const $f = sel => wrap.querySelector(sel);
-    wrap.querySelector('[data-x="close"]').onclick = () => { if (!FL || !FL.busy) closeFlasher(); };
+    /* Close always works. Mid-flash it asks first, then lets go of the port:
+       a board that stopped answering must never trap the reader on this page. */
+    wrap.querySelector('[data-x="close"]').onclick = () => {
+      if (FL && FL.busy && !confirm("Stop flashing? The board may need flashing again before it works.")) return;
+      closeFlasher();
+    };
     wrap.querySelector('[data-x="go"]').onclick = () => runFlash();
     wrap.addEventListener("keydown", ev => { if (ev.key === "Escape" && FL && !FL.busy) closeFlasher(); });
     if (!navigator.serial) { $f("#gvfMods").innerHTML = `<p class="gv-src">${esc(serialBlocker() || "This browser cannot talk to USB devices.")}</p>`; return; }
@@ -14756,6 +14973,7 @@ GV.field = (() => {
       $f("#gvfMods").innerHTML = mods.map(([k, m]) =>
         `<div class="gvf-mod" data-mod="${esc(k)}" tabindex="0"><b>${esc(m.label)}</b><span>Firmware ${esc(m.version)} · ${esc(m.chip)} · ${Math.round(m.parts.reduce((a, p) => a + p.size, 0) / 1024)} KB</span></div>`).join("") ||
         `<p class="gv-src">This build has no firmware files.</p>`;
+      const preEl = pre ? wrap.querySelector(`.gvf-mod[data-mod="${pre}"]`) : null;
       wrap.querySelectorAll(".gvf-mod").forEach(el => {
         el.onclick = el.onkeydown = ev => {
           if (ev.type === "keydown" && ev.key !== "Enter" && ev.key !== " ") return;
@@ -14767,6 +14985,7 @@ GV.field = (() => {
           $f("#gvfStat").textContent = blk || "Ready.";
         };
       });
+      if (preEl) preEl.onclick({ type: "click" });
     } catch (e) {
       $f("#gvfMods").innerHTML = `<p class="gv-src">Could not read the firmware list: ${esc(e.message || e)}.</p>`;
     }
@@ -14779,7 +14998,27 @@ GV.field = (() => {
           : `<li>The Hub enters flashing mode by itself. If connecting fails, hold its <b>BOOT</b> button while you press the button below, and let go once the log shows it is connected.</li>`) +
       `<li>Do not unplug it until this page says it is done (about a minute). It restarts with the new firmware.</li></ol>`;
   }
-  function closeFlasher() { const w = document.getElementById("gvfFlash"); if (w) w.remove(); FL = null; }
+  function closeFlasher() {
+    const w = document.getElementById("gvfFlash"); if (w) w.remove();
+    if (FL && FL.transport) { const t = FL.transport; FL.transport = null; releasePort(t); }
+    FL = null;
+  }
+  /* Let go of the serial port after esptool-js. Its own disconnect() waits
+     for the read stream to unlock, and its read loop never unlocks it - so
+     it waited forever and the port stayed open: the Field kit tab's Connect
+     then failed with "The port is already open" (ESP32 + CP2102, 2026-12-07).
+     Cancel and release its reader here, then close the port directly. */
+  async function releasePort(t) {
+    const port = t && t.device;
+    try { if (t.reader) { await within(2000, t.reader.cancel(), "cancel").catch(() => {}); try { t.reader.releaseLock(); } catch (e) {} } } catch (e) {}
+    try { if (port) await within(3000, port.close(), "close"); } catch (e) {}
+  }
+  /* A promise that gives up. esptool-js waits forever on a board that went
+     quiet - seen on an ESP32 DevKit with a CP2102 at 460800 baud, which hung
+     after "Changing baudrate" with the page's Close button disabled. */
+  function within(ms, pr, msg) {
+    let t; return Promise.race([pr, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg)), ms); })]).finally(() => clearTimeout(t));
+  }
   async function runFlash() {
     if (!FL || FL.busy || !FL.mod || !FL.man) return;
     const wrap = FL.wrap, $f = sel => wrap.querySelector(sel);
@@ -14805,12 +15044,22 @@ GV.field = (() => {
       let port;
       try { port = await navigator.serial.requestPort({ filters }); }
       catch (e) { throw new Error(e && e.name === "NotFoundError" ? "No " + m.chip + " board found on USB. Check the cable carries data, and for the C3 try the BOOT + RESET steps." : (e.message || e)); }
+      // Still open from this page (an older connection that did not close): close it first.
+      if (port.readable || port.writable) { line("closing an earlier connection to this board"); try { await port.close(); } catch (e) {} }
       const E = window.esptoolJs;
-      transport = new E.Transport(port, false);
+      transport = new E.Transport(port, false); FL.transport = transport;
       const terminal = { clean() {}, writeLine: t => line(t), write: t => { log.hidden = false; log.textContent += t; } };
-      const loader = new E.ESPLoader({ transport, baudrate: 460800, terminal });
+      /* Speed. The C3's own USB (Espressif, 0x303A) ignores the baud rate, so
+         ask for 460800. A board behind a USB-serial chip (CP2102 0x10C4,
+         CH340 0x1A86) - every ESP32 DevKit - stays at 115200: switching it
+         to 460800 through Web Serial on Windows can leave it silent. About a
+         minute and a half for the Hub instead of thirty seconds, every time. */
+      let vid = 0; try { vid = (port.getInfo() || {}).usbVendorId || 0; } catch (e) {}
+      const baud = vid === 0x303a ? 460800 : 115200;
+      const loader = new E.ESPLoader({ transport, baudrate: baud, romBaudrate: 115200, terminal });
       say("Connecting…");
-      const desc = await loader.main();
+      const quiet = "The board stopped answering. Unplug it, plug it back in and press the button again" + (m.chip === "ESP32" ? " (hold BOOT while it connects if it fails again)." : " (for the C3, hold BOOT, tap RESET, let go of BOOT).");
+      const desc = await within(25000, loader.main(), quiet);
       const chip = loader.chip && loader.chip.CHIP_NAME;
       line("connected: " + desc);
       if (chip !== m.chip) throw new Error("This board is an " + chip + ", but " + m.label + " firmware is for an " + m.chip + ". Nothing was written.");
@@ -14818,27 +15067,40 @@ GV.field = (() => {
       const total = parts.reduce((a, p) => a + p.data.length, 0);
       const before = i => parts.slice(0, i).reduce((a, p) => a + p.data.length, 0);
       say("Writing…");
-      await loader.writeFlash({
+      /* No progress for 30 seconds means the board has gone quiet. */
+      let lastTick = Date.now(), dog = null;
+      const stalled = new Promise((_, rej) => { dog = setInterval(() => { if (Date.now() - lastTick > 30000) rej(new Error(quiet)); }, 2000); });
+      try { await Promise.race([stalled, loader.writeFlash({
         fileArray: parts.map(p => ({ data: p.data, address: p.address })),
         flashMode: "keep", flashFreq: "keep", flashSize: "keep", eraseAll: false, compress: true,
         reportProgress: (i, written, size) => {
+          lastTick = Date.now();
           const done = before(i) + (size ? written / size * parts[i].data.length : 0);
           bar.style.width = Math.min(100, done / total * 100).toFixed(1) + "%";
           say("Writing " + parts[i].name + "… " + Math.round(done / total * 100) + "%");
         }
-      });
+      })]); } finally { clearInterval(dog); }
       bar.style.width = "100%";
       say("Restarting the board…");
-      await loader.after("hard_reset");
-      try { await transport.disconnect(); } catch (e) {}
-      transport = null;
-      say("Done: " + m.label + " now runs firmware " + m.version + "." + (FL.mod === "hub" ? " Connect it again from the Field kit tab." : " It pairs with the Hub on its next report."));
+      /* The firmware is written and checked by now; only the reset is left.
+         esptool-js asks the chip whether it uses USB-OTG before resetting, and
+         an ESP32 DevKit behind a CP2102 never answered that (seen 2026-12-07),
+         leaving the page on "Restarting" for good. A board on a USB-serial
+         chip cannot be on USB-OTG, so it is told so; and the reset and the
+         port release each get a time limit. */
+      let reset = true;
+      try { await within(10000, loader.after("hard_reset", vid === 0x303a ? undefined : false), "reset timed out"); }
+      catch (e) { reset = false; line("the board did not confirm the restart: press its EN (or RESET) button once"); }
+      await releasePort(transport);
+      transport = null; if (FL) FL.transport = null;
+      say("Done: " + m.label + " now has firmware " + m.version + "." + (reset ? "" : " Press the board's EN (RESET) button once to start it.") + (FL && FL.mod === "hub" ? " Connect it again from the Field kit tab." : " It pairs with the Hub on its next report."));
       line("done");
       toast(m.label + " flashed with firmware " + m.version);
     } catch (e) {
       say("Not flashed: " + ((e && e.message) || e));
       line("error: " + ((e && e.message) || e));
-      if (transport) { try { await transport.disconnect(); } catch (x) {} }
+      if (transport) await releasePort(transport);
+      if (FL) FL.transport = null;
     } finally {
       if (FL) { FL.busy = false; go.disabled = false; }
     }
