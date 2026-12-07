@@ -65,7 +65,7 @@
 #include "gv_ai.h"
 #include <esp_timer.h>
 
-static const char* FW = "1.2.1";   // 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.2";   // 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 // Modules one Hub can look after. A bigger site adds Hubs (radio range, not
 // this number, is usually the limit); the app's module planner says how many.
@@ -593,14 +593,39 @@ static void webHello() {
   String b = "{\"hub\":\"" + hubId + "\",\"fw\":\"" + FW + "\",\"log\":\"" + logTag + "\",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
   web.send(200, "application/json", b);
 }
-static void webReadings() {
-  cors();
-  // Constant-time compare: the token is the only thing between the LAN and the readings.
+// Constant-time compare: the token is the only thing between the LAN and the kit's data.
+static bool tokenOk() {
   String t = web.header("X-GV-Token");
   bool ok = t.length() == lanToken.length() && lanToken.length() == 32;
   uint8_t diff = 0;
   for (size_t i = 0; ok && i < 32; i++) diff |= (uint8_t)(t[i] ^ lanToken[i]);
-  if (!ok || diff) { web.send(401, "application/json", "{\"error\":\"token\"}"); return; }
+  if (!ok || diff) { web.send(401, "application/json", "{\"error\":\"token\"}"); return false; }
+  return true;
+}
+// The Hub and every module it knows, for the app's kit status over Wi-Fi
+// (the same fields as the USB "hello" and "devices" lines).
+static void webDevices() {
+  cors();
+  if (!tokenOk()) return;
+  JsonDocument d;
+  d["hub"] = hubId; d["fw"] = FW; d["ip"] = WiFi.localIP().toString(); d["rssi"] = WiFi.RSSI();
+  d["up_s"] = millis() / 1000; d["key"] = devKey.length() > 0; d["queued"] = unsent();
+  d["time"] = timeKnown; d["max_dev"] = MAX_DEV;
+  JsonArray a = d["list"].to<JsonArray>();
+  int used = 0;
+  for (auto& x : devs) if (x.used) {
+    used++;
+    JsonObject o = a.add<JsonObject>();
+    o["dev"] = macStr(x.mac); o["kind"] = kindName(x.kind);
+    o["age_s"] = (millis() - x.last_ms) / 1000; o["vbat_mv"] = x.vbat; o["pending"] = x.pending_cmd != gv::C_NONE;
+  }
+  d["devices"] = used;
+  String b; serializeJson(d, b);
+  web.send(200, "application/json", b);
+}
+static void webReadings() {
+  cors();
+  if (!tokenOk()) return;
   uint32_t since = web.hasArg("since") ? strtoul(web.arg("since").c_str(), nullptr, 10) : 0;
   if (web.hasArg("log") && web.arg("log") != logTag) since = 0;   // the Hub was cleared
   uint32_t oldestMem = 0;
@@ -638,6 +663,8 @@ static void webStart() {
   web.on("/api/hello", HTTP_GET, webHello);
   web.on("/api/readings", HTTP_GET, webReadings);
   web.on("/api/readings", HTTP_OPTIONS, [] { cors(); web.send(204); });
+  web.on("/api/devices", HTTP_GET, webDevices);
+  web.on("/api/devices", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.on("/api/hello", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.onNotFound([] { cors(); web.send(404, "application/json", "{\"error\":\"not found\"}"); });
   web.begin();

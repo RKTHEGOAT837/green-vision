@@ -88,8 +88,16 @@ const hubServer = http.createServer((req, res) => {
   cors(res);
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   const u = new URL(req.url, "http://x");
-  if (u.pathname !== "/api/readings") { res.writeHead(404); return res.end("{}"); }
+  if (u.pathname !== "/api/readings" && u.pathname !== "/api/devices") { res.writeHead(404); return res.end("{}"); }
   if (req.headers["x-gv-token"] !== LAN_TOKEN) { res.writeHead(401, { "Content-Type": "application/json" }); return res.end('{"error":"token"}'); }
+  if (u.pathname === "/api/devices") {   // Hub firmware 1.2.2: the Hub and its modules
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ hub: "hub-a1b2c3", fw: "1.2.2", ip: "127.0.0.1", rssi: -58, up_s: 5000, key: false, queued: 0, time: true, max_dev: 48, devices: 4,
+      list: [{ dev: "a0b1c2d3e4f5", kind: "tag", age_s: 120, vbat_mv: 3920, pending: false },
+             { dev: "a0b1c2d3e4f6", kind: "node", age_s: 60, vbat_mv: 0, pending: false },
+             { dev: "a0b1c2d3e4f9", kind: "pen", age_s: 60, vbat_mv: 0, pending: false },
+             { dev: "a0b1c2d3e4fa", kind: "node", age_s: 4000, vbat_mv: 3300, pending: false }] }));
+  }
   const since = +u.searchParams.get("since") || 0;
   const all = [{ id: 1, r: { t: "reading", hub: "hub-a1b2c3", dev: "a0b1c2d3e4f9", kind: "pen", seq: 41, ts: Date.now() - 90000, vbat_mv: 0, cal: true,
                              lat: P[0], lon: P[1] + 0.0005, v: { dt_ms: 100, n: 4, peak_ci_kpa: 2650, force_n: [120, 260, 330, 341] } } },
@@ -252,6 +260,11 @@ app.whenReady().then(async () => {
     await js(`GV.ui.field()`); await sleep(300);
     t = await dockText();
     check("the tab says it is reading the Hub over Wi-Fi", /reading over Wi-Fi at 127\.0\.0\.1/.test(t) && /via Wi-Fi/.test(t));
+    const ks = await js(`(() => { const h = [...document.querySelectorAll("#gvDockBody .gvf-stat-hub")].find(x => /hub-a1b2c3/.test(x.innerText)); if (!h) return null;
+      const m = [...h.querySelectorAll(".gvf-m")]; return { on: !h.classList.contains("off"), text: h.innerText, mods: m.length,
+      onMods: m.filter(x => x.querySelector(".gvf-dot.on")).length, offText: m.filter(x => !x.querySelector(".gvf-dot.on")).map(x => x.innerText).join("|") }; })()`);
+    check("kit status: the Hub is emphasised and shown connected over Wi-Fi", ks && ks.on && /Wi-Fi/.test(ks.text) && /firmware 1\.2\.2/.test(ks.text) && /4 of 48 modules/.test(ks.text), ks && ks.text.slice(0, 120));
+    check("kit status: one light per module, a silent Field Node shows not connected", ks && ks.mods === 4 && ks.onMods === 3 && /Not connected/.test(ks.offText) && /67 min ago/.test(ks.offText), ks && ks.mods + "/" + ks.onMods + " " + ks.offText);
 
     // 7. From the account.
     await js(`GV.field.pullCloud(true)`); await sleep(600);

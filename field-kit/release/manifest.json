@@ -5,7 +5,7 @@
   "hub": {
    "label": "Hub (ESP32 DevKit V1)",
    "chip": "ESP32",
-   "version": "1.2.1",
+   "version": "1.2.2",
    "board": "esp32:esp32:esp32",
    "parts": [
     {
@@ -29,8 +29,8 @@
     {
      "file": "app.bin",
      "offset": 65536,
-     "size": 1212352,
-     "sha256": "ebd163511afc97f7392021bf4419ad5e922d8ba4089a2a7ad07e361b2d76fc5f"
+     "size": 1214368,
+     "sha256": "57b1393acfb91d6d3bda3ef93d5623116f3238b9bb1c2208a3bf7647a48ceeb8"
     }
    ]
   },
