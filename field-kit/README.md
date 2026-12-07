@@ -1,0 +1,101 @@
+# Green Vision field kit: firmware
+
+Firmware for the four kit modules designed in `GreenVision Techfest/3d_design/kit/`. The wiring is in `circuits.html` there. Its pin maps (`make_circuits.py`) are the source of truth; `nodes.html` is an older design.
+
+| Module | Board | Source | Reports |
+|---|---|---|---|
+| Hub | ESP32 DevKit V1 (CH340C) | `src/hub/` | receives everything, LCD + RGB + buzzer, USB to the app, Wi-Fi sync |
+| Field Node | ESP32-C3 Super Mini | `src/node/` | dust (GP2Y1010), air temp/RH (AHT20), pressure (BMP280), light (BH1750), globe temp (DS18B20) → WBGT, soil; every 5 min |
+| Sapling Tag A / B | ESP32-C3 Super Mini | `src/tag/` | 3 soil probes, battery, soil temp (Tag A only); every 15 min |
+| Penetrometer | ESP32-C3 Super Mini + HX711 | `src/pen/` | force profile and peak cone index of each push |
+
+The shared code is in `lib/gvkit/`:
+
+- `gv_packet`: the radio packet format.
+- `gv_convert`: sensor maths, unit-tested.
+- `gv_link`: pairing and send with ACK.
+- `gv_calib`: calibration stored in flash.
+
+## How data flows
+
+```
+Node / Tags / Pen  --ESP-NOW-->  Hub  --USB (JSON lines)-->  Green Vision desktop app (Field kit tab)
+                                  \--Wi-Fi, HMAC-signed-->  Green Vision API /field/readings --> your account
+```
+
+- **Pairing:** a module that has never paired broadcasts HELLO on channels 1–13. The Hub answers with its channel, and the module stores it.
+- **Wake cycle:** each wake the module sends one packet and waits for the Hub's ACK, retrying up to 3 times. If all 3 fail, it re-pairs once.
+- **Calibration:** the app queues the step on the Hub. The Hub sends it inside the ACK the next time that module reports.
+
+## Building and flashing
+
+**PlatformIO:**
+
+```
+pio run -e hub   -t upload
+pio run -e node  -t upload
+pio run -e tag_a -t upload      # Tag A (with DS18B20 soil probe)
+pio run -e tag_b -t upload
+pio run -e pen   -t upload
+pio test -e native              # maths and packet tests on the PC
+```
+
+**Arduino IDE / arduino-cli:**
+
+1. Copy `src/<module>/main.cpp` into a sketch folder as `<module>.ino`, and add `lib/gvkit` as a library.
+2. Choose the board:
+   - Hub: "ESP32 Dev Module".
+   - Node, Tags and Pen: "ESP32C3 Dev Module", with **USB CDC On Boot: Enabled**.
+3. For Tag A, add `#define GV_TAG_A` at the top of the sketch.
+4. Install these libraries:
+   - LiquidCrystal_I2C, ArduinoJson 7 (Hub)
+   - Adafruit AHTX0, Adafruit BMP280, BH1750 (claws), OneWire, DallasTemperature (Node)
+   - OneWire, DallasTemperature (Tag A)
+   - HX711 (Pen): bogde's for PlatformIO. The Arduino Library Manager's "HX711" (Rob Tillaart, 0.6.x) also works; the Pen was compile-tested with it.
+
+The code builds on Arduino-ESP32 core 2.0.x and 3.x.
+
+## Bench checklist (before boxing anything)
+
+1. **Set each MT3608 to 5.0 V before connecting a board.** Power it from the TP4056, measure OUT+ with a multimeter and turn the trimmer. They ship at up to 28 V, which destroys the C3.
+2. **Flash the Hub** and plug it into the PC. The LCD shows `GREEN VISION HUB` and the LED is blue.
+3. **Open the Field kit tab** in Green Vision (1.6.3 or newer) and press **Connect**. It shows the Hub's id.
+4. **Flash and power one module at a time.** The Hub's LCD and the app list it within one wake cycle.
+   - The Node sleeps 5 min and the Tags 15 min. Press the C3's reset button to make one report now.
+   - The Pen wakes when you press on the cone.
+5. **Calibrate from the app** (Field kit → Setup):
+   - **Soil:** probe in dry air → "Dry", then in a glass of water to the line → "Wet". Do this per probe.
+   - **Dust:** in clean indoor air with the window shut → "Zero".
+   - **Penetrometer:**
+     1. Press "Zero", push the knob once and let go, then leave it untouched while the light blinks fast (10 s).
+     2. Press "Known weight", enter the grams, push once, then rest the weight on the knob while it blinks.
+   
+   Each step is carried out at that module's next report.
+6. **Optional, cloud sync:**
+   1. In Setup, enter the Wi-Fi network. It is written to the Hub only.
+   2. Press **Register Hub** while signed in. The device key goes straight to the Hub and is never shown.
+
+   Once the Hub joins Wi-Fi, its radio moves to the router's channel. Modules miss three ACKs, re-pair and follow it automatically, within one or two wake cycles.
+
+## What the numbers are, and are not
+
+- **Soil %:** a two-point wetness index (0 = dry air, 100 = water), not volumetric water content. Uncalibrated probes use typical values and are flagged.
+- **Dust µg/m³:** the GP2Y1010 datasheet slope (0.5 V per 0.1 mg/m³) above a clean-air zero.
+  - It sees all dust, not only PM2.5, and is not traceable to a reference monitor.
+  - The app labels it "dust estimate".
+- **WBGT:** ISO 7243 outdoor formula with Stull's wet-bulb. The globe is 40 mm, not the standard 150 mm, so it is labelled an estimate.
+- **Cone index:** force ÷ cone base area (ASAE S313, 12.83 mm cone).
+  - The kit has no depth sensor; read the 5 cm marks on the rod.
+  - Uncalibrated pushes are sent but flagged.
+
+## Hub USB protocol
+
+115200 baud, one JSON object per line. The full message list is at the top of `src/hub/main.cpp`.
+
+## Security notes
+
+- **Radio:** ESP-NOW frames are not encrypted. They carry sensor readings only, with a CRC to detect corruption.
+- **Upload signing:** every upload is HMAC-SHA256-signed with the Hub's device key. The server rejects unsigned or altered batches.
+- **TLS:** the Hub does not pin the TLS certificate. Readings are not secret, and the signature already stops forgery.
+- **Revoking a Hub:** press "Register this Hub" again with any Hub of the same id, or have the API owner delete its `field_devices` row. Re-registering issues a new key, and the old key stops working at once. A Hub refused with 401 stops uploading until it is given a new key, and keeps working over USB.
+- **Key storage:** the server stores the key as issued, because checking an HMAC needs it. A hash would not work.

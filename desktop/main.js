@@ -69,6 +69,7 @@ const patch = (() => {
   }
 })();
 const engine = require("./engine");
+const { allowFieldKitSerial } = require("./fieldkit");
 
 const PROTOCOL = "greenvision";
 const isDev = !app.isPackaged;
@@ -202,6 +203,7 @@ function createWindow() {
     if (!url.startsWith("file://")) { e.preventDefault(); shell.openExternal(url); }
   });
 
+  allowFieldKitSerial(mainWindow);
   mainWindow.loadFile(path.join(APP_DIR, "index.html"));
   /* The renderer executed. Whatever studio is active came up, so clear
      the strike against it - two starts that never reach here roll a

@@ -1,0 +1,486 @@
+// Green Vision field kit, Module 1: Hub (ESP32 DevKit V1, 30-pin, CH340C).
+//
+// Pins (make_circuits.py): LCD + PCF8574 on I2C SDA 21 / SCL 22 (0x27);
+// RGB LED R/G/B on GPIO25/26/33 through 220 Ohm (common cathode); active
+// buzzer through a 2N2222 from GPIO27. Powered from the USB-C panel socket.
+//
+// Jobs:
+//  1. Receive ESP-NOW packets from the Field Node, Sapling Tags and
+//     Penetrometer; answer HELLO with PAIR and every reading with an ACK
+//     (which may carry a calibration command queued from the app).
+//  2. Print every reading as one JSON line on USB serial (115200 baud) for the
+//     Green Vision desktop app, and take commands from it on the same port.
+//  3. Show the latest readings on the 16x2 LCD; RGB status light; buzzer on
+//     alerts.
+//  4. If the app gave it Wi-Fi details and a device key, upload readings in
+//     signed batches to the Green Vision API, buffering in flash while
+//     offline. Uploads run on their own task so they never delay an ACK.
+//
+// USB protocol (one JSON object per line). Hub -> app:
+//   {"t":"hello","fw":..,"hub":..,"wifi":..,"key":bool,"time":bool,"queued":n,"loc":[lat,lon]|null}
+//   {"t":"reading","hub":..,"dev":"aabbccddeeff","kind":"node"|"tag"|"pen","seq":n,"ts":ms|null,
+//    "vbat_mv":n,"cal":bool,"v":{...}}
+//   {"t":"devices","list":[{"dev","kind","age_s","vbat_mv","pending"}]}
+//   {"t":"ack","cmd":..,"ok":bool,"msg":..}
+// App -> Hub:
+//   {"cmd":"hello"} {"cmd":"devices"} {"cmd":"time","ms":epoch_ms}
+//   {"cmd":"loc","lat":..,"lon":..}
+//   {"cmd":"wifi","ssid":..,"pass":..}            (empty ssid = Wi-Fi off)
+//   {"cmd":"key","device":..,"key":..,"url":..}   (from the app's device registration)
+//   {"cmd":"calib","dev":..,"what":"soil_dry|soil_wet|dust_zero|pen_tare|pen_scale|reset","probe":n,"grams":g}
+//   {"cmd":"forget"}                              (clear Wi-Fi, key, queue)
+#include <Arduino.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <Preferences.h>
+#include <LittleFS.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <ArduinoJson.h>
+#include <mbedtls/md.h>
+#include <time.h>
+#include "gv_packet.h"
+
+static const char* FW = "1.0.0";
+static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
+static const int MAX_DEV = 16;
+static const size_t QUEUE_MAX_BYTES = 600 * 1024;   // ~2,000 readings
+static const uint32_t UPLOAD_EVERY_MS = 60000;
+static const int UPLOAD_BATCH = 40;
+
+// Alert thresholds (same numbers the app uses; see GV.field in index.html).
+static const float ALERT_PM = 60.0f;      // ug/m3, CPCB "moderate" band starts at 61 for PM2.5
+static const float ALERT_WBGT = 31.0f;    // C, heavy-work limit band
+static const float ALERT_SOIL = 20.0f;    // % wetness index: sapling needs water
+static const uint16_t ALERT_VBAT = 3400;  // mV
+
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+Preferences prefs;
+SemaphoreHandle_t fsLock;
+
+struct Dev {
+  bool used = false;
+  uint8_t mac[6];
+  uint8_t kind = 0;
+  uint16_t flags = 0;
+  uint32_t last_seq = 0;
+  uint32_t last_ms = 0;
+  uint16_t vbat = 0;
+  uint8_t pending_cmd = gv::C_NONE, pending_probe = 0;
+  float pending_arg = 0;
+  float a = NAN, b = NAN, c = NAN;   // values for the LCD and alerts (kind-specific)
+};
+Dev devs[MAX_DEV];
+
+// Packets arrive in the Wi-Fi task; they are copied here and handled in loop().
+struct Rx { uint8_t mac[6]; uint8_t len; uint8_t data[250]; };
+QueueHandle_t rxq;
+
+String hubId, wifiSsid, wifiPass, devKey, devName, apiUrl;
+double locLat = NAN, locLon = NAN;
+int64_t epochOffsetMs = 0;   // epoch_ms = millis() + offset, once known
+bool timeKnown = false;
+uint8_t channel = 1;
+
+// ---------------------------------------------------------------- helpers
+static String macStr(const uint8_t* m) {
+  char s[13];
+  snprintf(s, sizeof s, "%02x%02x%02x%02x%02x%02x", m[0], m[1], m[2], m[3], m[4], m[5]);
+  return String(s);
+}
+static const char* kindName(uint8_t k) {
+  return k == gv::K_NODE ? "node" : k == gv::K_TAG ? "tag" : k == gv::K_PEN ? "pen" : "?";
+}
+static void setf(JsonObject o, const char* k, float v) {
+  if (isnan(v)) o[k] = nullptr; else o[k] = serialized(String(v, 2));
+}
+static void rgb(bool r, bool g, bool b) { digitalWrite(PIN_R, r); digitalWrite(PIN_G, g); digitalWrite(PIN_B, b); }
+static int64_t nowMs() { return timeKnown ? (int64_t)millis() + epochOffsetMs : -1; }
+
+static void sendLine(JsonDocument& d) { serializeJson(d, Serial); Serial.write('\n'); }
+static void ackApp(const char* cmd, bool ok, const char* msg) {
+  JsonDocument d; d["t"] = "ack"; d["cmd"] = cmd; d["ok"] = ok; d["msg"] = msg; sendLine(d);
+}
+
+static Dev* findDev(const uint8_t* mac, bool create) {
+  for (auto& d : devs) if (d.used && memcmp(d.mac, mac, 6) == 0) return &d;
+  if (!create) return nullptr;
+  for (auto& d : devs) if (!d.used) { d = Dev(); d.used = true; memcpy(d.mac, mac, 6); return &d; }
+  return nullptr;
+}
+static Dev* findDevStr(const String& s) {
+  for (auto& d : devs) if (d.used && macStr(d.mac) == s) return &d;
+  return nullptr;
+}
+
+static void addPeer(const uint8_t* mac) {
+  if (esp_now_is_peer_exist(mac)) return;
+  esp_now_peer_info_t p{}; memcpy(p.peer_addr, mac, 6); p.channel = 0; p.encrypt = false;
+  esp_now_add_peer(&p);
+}
+
+// ---------------------------------------------------------------- ESP-NOW
+static void onRx(const uint8_t* mac, const uint8_t* data, int len) {
+  if (len <= 0 || len > 250) return;
+  Rx r; memcpy(r.mac, mac, 6); r.len = (uint8_t)len; memcpy(r.data, data, len);
+  xQueueSend(rxq, &r, 0);
+}
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+static void rxCb(const esp_now_recv_info_t* i, const uint8_t* d, int n) { onRx(i->src_addr, d, n); }
+#else
+static void rxCb(const uint8_t* m, const uint8_t* d, int n) { onRx(m, d, n); }
+#endif
+
+static void startEspNow() {
+  esp_now_deinit();
+  if (esp_now_init() != ESP_OK) return;
+  esp_now_register_recv_cb(rxCb);
+  for (auto& d : devs) if (d.used) addPeer(d.mac);
+}
+
+// ---------------------------------------------------------------- flash queue
+static void queueAppend(JsonDocument& d) {
+  if (!devKey.length()) return;   // not registered: nothing to sync to
+  xSemaphoreTake(fsLock, portMAX_DELAY);
+  File f = LittleFS.open("/q.ndjson", FILE_APPEND);
+  if (f) {
+    if (f.size() > QUEUE_MAX_BYTES) {
+      // Full (long time offline): keep the newest by dropping the oldest ~10 %.
+      f.close();
+      File in = LittleFS.open("/q.ndjson", FILE_READ), out = LittleFS.open("/q.tmp", FILE_WRITE);
+      size_t skip = QUEUE_MAX_BYTES / 10, n = 0;
+      while (in.available()) { String l = in.readStringUntil('\n'); n += l.length() + 1; if (n > skip && l.length()) { out.print(l); out.print('\n'); } }
+      in.close(); out.close();
+      LittleFS.remove("/q.ndjson"); LittleFS.rename("/q.tmp", "/q.ndjson");
+      f = LittleFS.open("/q.ndjson", FILE_APPEND);
+    }
+    serializeJson(d, f); f.print('\n'); f.close();
+  }
+  xSemaphoreGive(fsLock);
+}
+static size_t queueCount() {
+  xSemaphoreTake(fsLock, portMAX_DELAY);
+  size_t n = 0;
+  File f = LittleFS.open("/q.ndjson", FILE_READ);
+  if (f) { while (f.available()) if (f.read() == '\n') n++; f.close(); }
+  xSemaphoreGive(fsLock);
+  return n;
+}
+
+// ---------------------------------------------------------------- readings
+static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t* pl) {
+  Dev* d = findDev(mac, true);
+  if (!d) return;
+  addPeer(mac);
+  bool dup = d->kind == h.kind && d->last_seq == h.seq && h.seq != 0;
+
+  // ACK first (the node is waiting with its radio on), with any queued command.
+  gv::AckPayload a{}; a.seq = h.seq; a.cmd = d->pending_cmd; a.probe = d->pending_probe; a.arg = d->pending_arg;
+  uint8_t frame[64];
+  size_t n = gv::build(frame, sizeof frame, gv::K_ACK, 0, 0, 0, &a, sizeof a);
+  if (esp_now_send(mac, frame, n) == ESP_OK && d->pending_cmd != gv::C_NONE) {
+    JsonDocument j; j["t"] = "ack"; j["cmd"] = "calib"; j["ok"] = true; j["dev"] = macStr(mac);
+    j["msg"] = "calibration step delivered to the device"; sendLine(j);
+    d->pending_cmd = gv::C_NONE;
+  }
+  if (dup) return;   // the node did not hear our first ACK and sent again
+
+  d->kind = h.kind; d->flags = h.flags; d->last_seq = h.seq; d->last_ms = millis(); d->vbat = h.vbat_mv;
+
+  JsonDocument doc;
+  doc["t"] = "reading"; doc["hub"] = hubId; doc["dev"] = macStr(mac); doc["kind"] = kindName(h.kind);
+  doc["seq"] = h.seq;
+  int64_t ts = nowMs();
+  if (ts > 0) doc["ts"] = ts; else doc["ts"] = nullptr;
+  doc["vbat_mv"] = h.vbat_mv;
+  doc["cal"] = (h.flags & gv::F_CALIBRATED) != 0;
+  if (!isnan(locLat)) { doc["lat"] = locLat; doc["lon"] = locLon; }
+  JsonObject v = doc["v"].to<JsonObject>();
+  if (h.kind == gv::K_NODE) {
+    gv::NodePayload p; memcpy(&p, pl, sizeof p);
+    setf(v, "dust_ugm3", p.dust_ugm3); setf(v, "dust_v", p.dust_v); setf(v, "t_air_c", p.t_air_c);
+    setf(v, "rh_pct", p.rh_pct); setf(v, "p_hpa", p.p_hpa); setf(v, "lux", p.lux);
+    setf(v, "t_globe_c", p.t_globe_c); setf(v, "wbgt_c", p.wbgt_c); setf(v, "soil_pct", p.soil_pct);
+    v["soil_raw"] = p.soil_raw;
+    d->a = p.dust_ugm3; d->b = p.wbgt_c; d->c = p.soil_pct;
+  } else if (h.kind == gv::K_TAG) {
+    gv::TagPayload p; memcpy(&p, pl, sizeof p);
+    JsonArray sp = v["soil_pct"].to<JsonArray>(), sr = v["soil_raw"].to<JsonArray>();
+    float mn = NAN;
+    for (int i = 0; i < 3; i++) {
+      if (isnan(p.soil_pct[i])) sp.add(nullptr); else sp.add(serialized(String(p.soil_pct[i], 1)));
+      sr.add(p.soil_raw[i]);
+      if (!isnan(p.soil_pct[i]) && (isnan(mn) || p.soil_pct[i] < mn)) mn = p.soil_pct[i];
+    }
+    setf(v, "t_soil_c", p.t_soil_c);
+    v["has_t"] = (h.flags & gv::F_HAS_DS18B20) != 0;
+    d->a = mn; d->b = p.t_soil_c;
+  } else if (h.kind == gv::K_PEN) {
+    gv::PenPayload p; memcpy(&p, pl, sizeof p);
+    v["dt_ms"] = p.dt_ms; v["n"] = p.n; setf(v, "peak_ci_kpa", p.peak_ci_kpa);
+    JsonArray fa = v["force_n"].to<JsonArray>();
+    for (int i = 0; i < p.n && i < gv::PEN_MAX; i++) fa.add(serialized(String(p.force_dn[i] / 10.0f, 1)));
+    d->a = p.peak_ci_kpa;
+  }
+  sendLine(doc);
+  queueAppend(doc);
+}
+
+static void handlePacket(const Rx& r) {
+  gv::Header h; size_t pl;
+  const uint8_t* p = gv::parse(r.data, r.len, h, pl);
+  if (!p) return;
+  if (h.kind == gv::K_HELLO) {
+    addPeer(r.mac);
+    gv::PairPayload pp{}; pp.channel = channel; pp.interval_s = 0;
+    uint8_t frame[32];
+    size_t n = gv::build(frame, sizeof frame, gv::K_PAIR, 0, 0, 0, &pp, sizeof pp);
+    esp_now_send(r.mac, frame, n);
+    JsonDocument j; j["t"] = "paired"; j["dev"] = macStr(r.mac); sendLine(j);
+  } else if (h.kind == gv::K_NODE || h.kind == gv::K_TAG || h.kind == gv::K_PEN) {
+    handleReading(r.mac, h, p);
+  }
+}
+
+// ---------------------------------------------------------------- app commands
+static void sendHello() {
+  JsonDocument d;
+  d["t"] = "hello"; d["fw"] = FW; d["hub"] = hubId;
+  d["wifi"] = !wifiSsid.length() ? "off" : (WiFi.status() == WL_CONNECTED ? "ok" : "connecting");
+  d["channel"] = channel; d["key"] = devKey.length() > 0; d["time"] = timeKnown;
+  d["queued"] = queueCount();
+  if (isnan(locLat)) d["loc"] = nullptr; else { JsonArray l = d["loc"].to<JsonArray>(); l.add(locLat); l.add(locLon); }
+  sendLine(d);
+}
+static void sendDevices() {
+  JsonDocument d; d["t"] = "devices";
+  JsonArray a = d["list"].to<JsonArray>();
+  for (auto& x : devs) if (x.used) {
+    JsonObject o = a.add<JsonObject>();
+    o["dev"] = macStr(x.mac); o["kind"] = kindName(x.kind);
+    o["age_s"] = (millis() - x.last_ms) / 1000; o["vbat_mv"] = x.vbat; o["pending"] = x.pending_cmd != gv::C_NONE;
+  }
+  sendLine(d);
+}
+
+static void startWifi() {
+  WiFi.disconnect(true);
+  if (wifiSsid.length()) {
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  } else {
+    WiFi.mode(WIFI_STA);
+    channel = 1;
+    esp_wifi_set_promiscuous(true); esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE); esp_wifi_set_promiscuous(false);
+  }
+  startEspNow();
+}
+
+static void handleCommand(const String& line) {
+  JsonDocument d;
+  if (deserializeJson(d, line)) { ackApp("?", false, "not JSON"); return; }
+  String c = d["cmd"] | "";
+  if (c == "hello") { sendHello(); sendDevices(); }
+  else if (c == "devices") sendDevices();
+  else if (c == "time") {
+    int64_t ms = d["ms"] | (int64_t)0;
+    if (ms > 1600000000000LL) { epochOffsetMs = ms - (int64_t)millis(); timeKnown = true; ackApp("time", true, "clock set"); }
+    else ackApp("time", false, "bad time");
+  }
+  else if (c == "loc") {
+    locLat = d["lat"] | NAN; locLon = d["lon"] | NAN;
+    prefs.putDouble("lat", locLat); prefs.putDouble("lon", locLon);
+    ackApp("loc", !isnan(locLat), "kit location stored");
+  }
+  else if (c == "wifi") {
+    wifiSsid = d["ssid"] | ""; wifiPass = d["pass"] | "";
+    prefs.putString("ssid", wifiSsid); prefs.putString("pass", wifiPass);
+    startWifi();
+    ackApp("wifi", true, wifiSsid.length() ? "connecting; nodes re-pair on the new channel" : "Wi-Fi off");
+  }
+  else if (c == "key") {
+    devName = d["device"] | ""; devKey = d["key"] | ""; apiUrl = d["url"] | "";
+    bool ok = devName.length() && devKey.length() >= 32 && apiUrl.startsWith("https://");
+    if (ok) { prefs.putString("dname", devName); prefs.putString("dkey", devKey); prefs.putString("url", apiUrl); }
+    ackApp("key", ok, ok ? "device key stored" : "key rejected");
+  }
+  else if (c == "calib") {
+    Dev* x = findDevStr(d["dev"] | "");
+    String w = d["what"] | "";
+    uint8_t cmd = w == "soil_dry" ? gv::C_SOIL_DRY : w == "soil_wet" ? gv::C_SOIL_WET : w == "dust_zero" ? gv::C_DUST_ZERO :
+                  w == "pen_tare" ? gv::C_PEN_TARE : w == "pen_scale" ? gv::C_PEN_SCALE : w == "reset" ? gv::C_RESET_CAL : gv::C_NONE;
+    if (!x || cmd == gv::C_NONE) { ackApp("calib", false, "unknown device or step"); return; }
+    x->pending_cmd = cmd; x->pending_probe = d["probe"] | 0; x->pending_arg = d["grams"] | 0.0f;
+    ackApp("calib", true, "queued; it is sent when the device next reports");
+  }
+  else if (c == "forget") {
+    prefs.clear(); wifiSsid = wifiPass = devKey = devName = apiUrl = ""; locLat = locLon = NAN;
+    xSemaphoreTake(fsLock, portMAX_DELAY); LittleFS.remove("/q.ndjson"); xSemaphoreGive(fsLock);
+    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and queue cleared");
+  }
+  else ackApp(c.c_str(), false, "unknown command");
+}
+
+// ---------------------------------------------------------------- upload task
+static String hmacHex(const String& key, const String& body) {
+  uint8_t out[32];
+  const mbedtls_md_info_t* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  mbedtls_md_hmac(md, (const uint8_t*)key.c_str(), key.length(), (const uint8_t*)body.c_str(), body.length(), out);
+  char hex[65];
+  for (int i = 0; i < 32; i++) sprintf(hex + i * 2, "%02x", out[i]);
+  return String(hex);
+}
+
+static void uploadTask(void*) {
+  uint32_t last = 0;
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    if (WiFi.status() == WL_CONNECTED) {
+      if (channel != WiFi.channel()) channel = WiFi.channel();   // nodes re-pair onto it by themselves
+      if (!timeKnown) {
+        configTime(0, 0, "pool.ntp.org", "time.google.com");
+        struct tm t;
+        if (getLocalTime(&t, 3000)) {
+          epochOffsetMs = (int64_t)time(nullptr) * 1000LL - (int64_t)millis(); timeKnown = true;
+        }
+      }
+    }
+    if (!devKey.length() || WiFi.status() != WL_CONNECTED || millis() - last < UPLOAD_EVERY_MS) continue;
+    last = millis();
+
+    // Read the oldest batch. Readings without a time get the upload time
+    // minus nothing: the server stamps them with its receive time and marks
+    // them "time from server", which the app shows.
+    String lines[UPLOAD_BATCH]; int n = 0; size_t used = 0;
+    xSemaphoreTake(fsLock, portMAX_DELAY);
+    File f = LittleFS.open("/q.ndjson", FILE_READ);
+    if (f) { while (f.available() && n < UPLOAD_BATCH) { String l = f.readStringUntil('\n'); used += l.length() + 1; if (l.length()) lines[n++] = l; } f.close(); }
+    xSemaphoreGive(fsLock);
+    if (!n) continue;
+
+    String body = "{\"device\":\"" + devName + "\",\"fw\":\"" + FW + "\",\"readings\":[";
+    for (int i = 0; i < n; i++) { if (i) body += ','; body += lines[i]; }
+    body += "]}";
+
+    // TLS without certificate pinning: readings are not secret, and every
+    // batch is HMAC-signed with the device key, so a man in the middle can
+    // read them but cannot forge or alter them (the server rejects a bad
+    // signature). Replays are dropped server-side by (device, dev, seq, ts).
+    WiFiClientSecure cli; cli.setInsecure();
+    HTTPClient http;
+    http.setTimeout(15000);
+    if (!http.begin(cli, apiUrl + "/field/readings")) continue;
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("X-Device", devName);
+    http.addHeader("X-Signature", hmacHex(devKey, body));
+    int code = http.POST(body);
+    http.end();
+    JsonDocument j; j["t"] = "sync"; j["code"] = code; j["sent"] = n; sendLine(j);
+    if (code >= 200 && code < 300) {
+      // Drop the lines we just sent (new ones may have been appended meanwhile).
+      xSemaphoreTake(fsLock, portMAX_DELAY);
+      File in = LittleFS.open("/q.ndjson", FILE_READ), out = LittleFS.open("/q.tmp", FILE_WRITE);
+      if (in && out) { in.seek(used); while (in.available()) out.write(in.read()); }
+      if (in) in.close(); if (out) out.close();
+      LittleFS.remove("/q.ndjson"); LittleFS.rename("/q.tmp", "/q.ndjson");
+      xSemaphoreGive(fsLock);
+    } else if (code == 401 || code == 403) {
+      // Key revoked or wrong: stop retrying until the app sends a new one.
+      devKey = "";
+    }
+  }
+}
+
+// ---------------------------------------------------------------- display
+static uint32_t lcdNext = 0; static int lcdIdx = 0;
+static void updateDisplay() {
+  uint32_t now = millis();
+  bool alert = false, stale = false; int count = 0;
+  for (auto& d : devs) if (d.used) {
+    count++;
+    uint32_t expect = d.kind == gv::K_NODE ? 300000UL : d.kind == gv::K_TAG ? 900000UL : 0;
+    if (expect && now - d.last_ms > expect * 2 + 60000) stale = true;
+    if (d.kind == gv::K_NODE && ((!isnan(d.a) && d.a > ALERT_PM) || (!isnan(d.b) && d.b > ALERT_WBGT))) alert = true;
+    if ((d.kind == gv::K_NODE && !isnan(d.c) && d.c < ALERT_SOIL) || (d.kind == gv::K_TAG && !isnan(d.a) && d.a < ALERT_SOIL)) alert = true;
+    if (d.vbat && d.vbat < ALERT_VBAT) alert = true;
+  }
+  if (alert) rgb(1, 0, 0); else if (stale) rgb(1, 1, 0); else if (count) rgb(0, 1, 0); else rgb(0, 0, 1);
+  static uint32_t buzzLast = 0;
+  if (alert && now - buzzLast > 600000UL) { buzzLast = now; for (int i = 0; i < 3; i++) { digitalWrite(PIN_BUZ, 1); delay(120); digitalWrite(PIN_BUZ, 0); delay(120); } }
+
+  if (now < lcdNext) return;
+  lcdNext = now + 3000;
+  char l1[17], l2[17];
+  if (!count) {
+    snprintf(l1, sizeof l1, "GREEN VISION HUB");
+    snprintf(l2, sizeof l2, "Waiting: %s", WiFi.status() == WL_CONNECTED ? "WiFi" : "radio");
+  } else {
+    int k = 0; Dev* d = nullptr;
+    for (auto& x : devs) if (x.used && k++ == lcdIdx % count) d = &x;
+    lcdIdx++;
+    uint32_t age = (now - d->last_ms) / 60000;
+    String id = macStr(d->mac).substring(8);
+    if (d->kind == gv::K_NODE) {
+      snprintf(l1, sizeof l1, "NODE PM%-4.0fWB%.0f", isnan(d->a) ? -1.0f : d->a, isnan(d->b) ? -1.0f : d->b);
+      snprintf(l2, sizeof l2, "Soil %3.0f%% %3lum", isnan(d->c) ? -1.0f : d->c, (unsigned long)age);
+    } else if (d->kind == gv::K_TAG) {
+      snprintf(l1, sizeof l1, "TAG %s %3.0f%%", id.c_str(), isnan(d->a) ? -1.0f : d->a);
+      snprintf(l2, sizeof l2, "%.2fV  %3lum ago", d->vbat / 1000.0f, (unsigned long)age);
+    } else {
+      snprintf(l1, sizeof l1, "PEN %5.0f kPa", isnan(d->a) ? -1.0f : d->a);
+      snprintf(l2, sizeof l2, "last push %3lum", (unsigned long)age);
+    }
+  }
+  lcd.setCursor(0, 0); lcd.print(l1); for (int i = strlen(l1); i < 16; i++) lcd.print(' ');
+  lcd.setCursor(0, 1); lcd.print(l2); for (int i = strlen(l2); i < 16; i++) lcd.print(' ');
+}
+
+// ---------------------------------------------------------------- main
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_R, OUTPUT); pinMode(PIN_G, OUTPUT); pinMode(PIN_B, OUTPUT); pinMode(PIN_BUZ, OUTPUT);
+  rgb(0, 0, 1);
+  Wire.begin(21, 22);
+  lcd.init(); lcd.backlight();
+  lcd.setCursor(0, 0); lcd.print("GREEN VISION HUB");
+  lcd.setCursor(0, 1); lcd.print("Starting...");
+
+  fsLock = xSemaphoreCreateMutex();
+  LittleFS.begin(true);
+  rxq = xQueueCreate(16, sizeof(Rx));
+
+  prefs.begin("gvhub", false);
+  wifiSsid = prefs.getString("ssid", ""); wifiPass = prefs.getString("pass", "");
+  devName = prefs.getString("dname", ""); devKey = prefs.getString("dkey", ""); apiUrl = prefs.getString("url", "");
+  locLat = prefs.getDouble("lat", NAN); locLon = prefs.getDouble("lon", NAN);
+
+  uint8_t m[6]; WiFi.mode(WIFI_STA); WiFi.macAddress(m);
+  char id[16]; snprintf(id, sizeof id, "hub-%02x%02x%02x", m[3], m[4], m[5]); hubId = id;
+
+  startWifi();
+  xTaskCreatePinnedToCore(uploadTask, "upload", 12288, nullptr, 1, nullptr, 0);
+  sendHello();
+}
+
+void loop() {
+  Rx r;
+  while (xQueueReceive(rxq, &r, 0) == pdTRUE) handlePacket(r);
+
+  static String line;
+  while (Serial.available()) {
+    char ch = (char)Serial.read();
+    if (ch == '\n') { line.trim(); if (line.length()) handleCommand(line); line = ""; }
+    else if (line.length() < 512) line += ch;
+  }
+  // After Wi-Fi connects the radio moves to the router's channel; restart
+  // ESP-NOW there so PAIR replies carry the right channel.
+  static wl_status_t lastWs = WL_IDLE_STATUS;
+  wl_status_t ws = WiFi.status();
+  if (ws != lastWs) { lastWs = ws; if (ws == WL_CONNECTED) { channel = WiFi.channel(); startEspNow(); } sendHello(); }
+
+  updateDisplay();
+  delay(5);
+}

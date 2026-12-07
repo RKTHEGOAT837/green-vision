@@ -502,6 +502,145 @@ h1{margin:0 0 10px;font-size:20px;color:#0f2a22;font-weight:800;}p{margin:0 0 18
 </div>${go}</body></html>`;
 }
 
+/* ---------- field kit ----------
+   The Green Vision field kit's Hub uploads sensor readings over Wi-Fi.
+
+   Each Hub is registered by a signed-in user (POST /field/devices), which
+   returns a random 256-bit key ONCE; the studio writes it straight to the
+   Hub over USB and never shows it. The Hub signs every upload body with
+   HMAC-SHA256 under that key (X-Device + X-Signature). The server has to
+   keep the key itself to check an HMAC - storing only its hash, as the 2.0
+   API notes suggested, cannot work for HMAC. Registering the same Hub again
+   rotates the key, which is also how a lost Hub is revoked.
+
+   Readings live in their own tables, created on first use like
+   team_events, so nothing here can touch kv. */
+const FIELD_KINDS = new Set(["node", "tag", "pen"]);
+const FIELD_MAX_BATCH = 100;
+const FIELD_MAX_BODY = 200000;
+async function fieldEnsure() {
+  await DB.batch([
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_devices (id TEXT PRIMARY KEY, owner TEXT NOT NULL, hub TEXT NOT NULL, secret TEXT NOT NULL, fw TEXT, created INTEGER NOT NULL, last_seen INTEGER)"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_readings (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, dev TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, measured_at INTEGER NOT NULL, ts_src TEXT NOT NULL, received INTEGER NOT NULL, lat REAL, lon REAL, cal INTEGER NOT NULL DEFAULT 0, vbat_mv INTEGER, raw_json TEXT NOT NULL)"),
+    DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS field_readings_uniq ON field_readings (device, dev, seq, measured_at)"),
+    DB.prepare("CREATE INDEX IF NOT EXISTS field_readings_dev ON field_readings (dev, measured_at)")
+  ]);
+}
+const hexOf = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function hmacHex(key, text) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return hexOf(await crypto.subtle.sign("HMAC", k, enc.encode(text)));
+}
+function sameText(a, b) {
+  a = String(a || ""); b = String(b || "");
+  let d = a.length ^ b.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function fieldRegister(email, body) {
+  await fieldEnsure();
+  const hub = String(body.hub || "").replace(/[^a-z0-9-]/gi, "").slice(0, 32);
+  if (!hub) return json(400, { error: "no hub id" });
+  const fw = String(body.fw || "").slice(0, 20);
+  const key = hexOf(crypto.getRandomValues(new Uint8Array(32)));
+  const now = Date.now();
+  const mine = (await DB.prepare("SELECT id, hub FROM field_devices WHERE owner = ?").bind(email).all()).results || [];
+  const same = mine.find(d => d.hub === hub);
+  if (same) {
+    await DB.prepare("UPDATE field_devices SET secret = ?, fw = ?, created = ? WHERE id = ?").bind(key, fw, now, same.id).run();
+    return json(200, { ok: true, device: same.id, key, rotated: true });
+  }
+  if (mine.length >= 10) return json(400, { error: "ten Hubs is the limit per account" });
+  const id = "gvk-" + hexOf(crypto.getRandomValues(new Uint8Array(6)));
+  await DB.prepare("INSERT INTO field_devices (id, owner, hub, secret, fw, created) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(id, email, hub, key, fw, now).run();
+  return json(201, { ok: true, device: id, key });
+}
+async function fieldUpload(req, body, rawText) {
+  if (rawText.length > FIELD_MAX_BODY) return json(413, { error: "too large" });
+  const id = String(req.headers.get("x-device") || "");
+  const sig = String(req.headers.get("x-signature") || "").toLowerCase();
+  if (!/^gvk-[0-9a-f]{12}$/.test(id) || !/^[0-9a-f]{64}$/.test(sig)) return json(401, { error: "unsigned" });
+  await fieldEnsure();
+  const dev = await DB.prepare("SELECT id, secret FROM field_devices WHERE id = ?").bind(id).first();
+  // One answer for "no such device" and "wrong signature": the difference
+  // would tell a guesser which ids exist.
+  if (!dev || !sameText(await hmacHex(dev.secret, rawText), sig)) {
+    await new Promise(r => setTimeout(r, 300));
+    return json(401, { error: "bad signature" });
+  }
+  if (body.device !== id) return json(400, { error: "device mismatch" });
+  const list = Array.isArray(body.readings) ? body.readings : [];
+  if (list.length > FIELD_MAX_BATCH) return json(413, { error: "batch over " + FIELD_MAX_BATCH });
+  const now = Date.now(), stmts = [];
+  let skipped = 0;
+  for (const r of list) {
+    const v = r && r.v;
+    const ok = r && FIELD_KINDS.has(r.kind) && /^[0-9a-f]{12}$/.test(String(r.dev || "")) &&
+      Number.isInteger(r.seq) && r.seq >= 0 && v && typeof v === "object" && !Array.isArray(v);
+    const raw = ok ? JSON.stringify(v) : "";
+    if (!ok || raw.length > 4000) { skipped++; continue; }
+    // A reading from the future is a clock fault, and one from a month ago
+    // is not "latest" of anything: neither is stored with its own time.
+    // No time at all (a Hub that has not got the clock yet sends null, and
+    // Number(null) is 0 - which read as thirty years stale) is the same case.
+    let ts = r.ts == null ? NaN : Number(r.ts), src = "hub";
+    if (!Number.isFinite(ts) || ts <= 0 || ts > now + 5 * 60e3) { ts = now; src = "server"; }
+    if (ts < now - 30 * 864e5) { skipped++; continue; }
+    const lat = Number.isFinite(r.lat) && Math.abs(r.lat) <= 90 ? r.lat : null;
+    const lon = Number.isFinite(r.lon) && Math.abs(r.lon) <= 180 ? r.lon : null;
+    const vb = Number.isInteger(r.vbat_mv) && r.vbat_mv >= 0 && r.vbat_mv < 10000 ? r.vbat_mv : null;
+    const vals = [id, r.dev, r.kind, r.seq, Math.round(ts), src, now, lat, lon, r.cal ? 1 : 0, vb, raw];
+    const cols = "(device, dev, kind, seq, measured_at, ts_src, received, lat, lon, cal, vbat_mv, raw_json)";
+    if (src === "hub") {
+      stmts.push(DB.prepare("INSERT OR IGNORE INTO field_readings " + cols + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").bind(...vals));
+    } else {
+      // A server-stamped reading gets a new time on every retry, so the
+      // unique index cannot catch the Hub re-sending a batch whose reply it
+      // missed. Match on the sensor's sequence number over the last day
+      // instead. (A module that lost power restarts its count, so in the
+      // rare case of a clockless Hub AND a reboot, a reading can be dropped
+      // here - never duplicated.)
+      stmts.push(DB.prepare("INSERT OR IGNORE INTO field_readings " + cols +
+        " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM field_readings" +
+        " WHERE device = ? AND dev = ? AND seq = ? AND ts_src = 'server' AND received > ?)")
+        .bind(...vals, id, r.dev, r.seq, now - 864e5));
+    }
+  }
+  stmts.push(DB.prepare("UPDATE field_devices SET last_seen = ? WHERE id = ?").bind(now, id));
+  await DB.batch(stmts);
+  // Keep the table to a year per device: the app shows days, not seasons.
+  if (Math.random() < 0.02) await DB.prepare("DELETE FROM field_readings WHERE measured_at < ?").bind(now - 365 * 864e5).run();
+  return json(201, { ok: true, stored: stmts.length - 1, skipped });
+}
+function fieldRow(r) {
+  let v = {};
+  try { v = JSON.parse(r.raw_json); } catch {}
+  return { device: r.device, dev: r.dev, kind: r.kind, seq: r.seq, ts: r.measured_at, ts_src: r.ts_src,
+           lat: r.lat, lon: r.lon, cal: !!r.cal, vbat_mv: r.vbat_mv || 0, v };
+}
+async function fieldLatest(email, url) {
+  await fieldEnsure();
+  const days = Math.min(30, Math.max(1, Number(url.searchParams.get("days")) || 7));
+  const rows = (await DB.prepare(
+    "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
+    "WHERE d.owner = ? AND r.measured_at > ? ORDER BY r.measured_at DESC LIMIT 3000")
+    .bind(email, Date.now() - days * 864e5).all()).results || [];
+  const hubs = (await DB.prepare("SELECT id, hub, fw, created, last_seen FROM field_devices WHERE owner = ?").bind(email).all()).results || [];
+  return json(200, { ok: true, hubs, readings: rows.map(fieldRow) });
+}
+/* A sapling's public page: the newest soil reading for one sensor (the id
+   an NFC sticker on the tree carries), and nothing about whose it is. */
+async function fieldSapling(dev) {
+  await fieldEnsure();
+  const r = await DB.prepare("SELECT * FROM field_readings WHERE dev = ? AND kind IN ('tag','node') ORDER BY measured_at DESC LIMIT 1").bind(dev).first();
+  if (!r) return json(404, { error: "no readings for this sensor" });
+  const x = fieldRow(r);
+  return json(200, { ok: true, dev, kind: x.kind, ts: x.ts, calibrated: x.cal,
+                     soil_pct: x.v.soil_pct ?? null, t_soil_c: x.v.t_soil_c ?? null });
+}
+
 /* ---------- the handler ---------- */
 /* Set per request. A Worker gets its configuration and its bindings as
    arguments, not from a process, and the routes below read them as plain
@@ -544,10 +683,14 @@ async function handle(req) {
   const rawBodyRoute = method === "POST" && path === "/admin/reviews/media";
 
   let body = {};
+  /* Kept as received: /field/readings checks an HMAC over these exact
+     bytes, and re-serialising the parsed object would not reproduce them. */
+  let rawText = "";
   if (method !== "GET" && !rawBodyRoute) {
     try {
       const raw = await req.text();
       if (raw.length > LIMITS.bodyBytes) return json(413, { error: "too large" });
+      rawText = raw;
       body = raw ? JSON.parse(raw) : {};
     } catch { body = {}; }
     if (!body || typeof body !== "object") body = {};
@@ -1765,6 +1908,16 @@ async function handle(req) {
       return json(405, { error: "GET or POST" });
     }
 
+    /* ---------- field kit: a Hub uploading, and a sapling's public page ----------
+       Signed by the device, not by a person, so above the session gate.
+       See field-kit/README.md and fieldEnsure() for the tables. */
+    if (method === "POST" && path === "/field/readings") {
+      return await fieldUpload(req, body, rawText);
+    }
+    if (method === "GET" && /^\/field\/sapling\/[0-9a-f]{12}$/.test(path)) {
+      return await fieldSapling(path.slice("/field/sapling/".length));
+    }
+
     /* ---------- everything below needs a user session ----------
 
        But an unknown path is not an authentication problem, and saying
@@ -1772,7 +1925,8 @@ async function handle(req) {
        a credential fault that does not exist. Routes are named here so a
        path nobody serves gets the 404 it deserves, signed in or not. */
     const AUTHED = new Set(["/me", "/projects", "/projects/delete", "/library",
-      "/library/delete", "/chats", "/chats/clear", "/history"]);
+      "/library/delete", "/chats", "/chats/clear", "/history",
+      "/field/devices", "/field/latest"]);
     if (!AUTHED.has(path)) return json(404, { error: "not found", path });
 
     const sess = bearer ? await getFresh("sess:" + bearer) : null;
@@ -1824,6 +1978,14 @@ async function handle(req) {
         await set("acct:" + email, { ...acct, profile: p, updated: Date.now() });
         return json(200, { ok: true, profile: p });
       }
+    }
+
+    /* ---------- field kit: register a Hub, read its readings ---------- */
+    if (method === "POST" && path === "/field/devices") {
+      return await fieldRegister(email, body);
+    }
+    if (method === "GET" && path === "/field/latest") {
+      return await fieldLatest(email, url);
     }
 
     /* ---------- projects ---------- */

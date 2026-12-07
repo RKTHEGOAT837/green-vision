@@ -117,6 +117,29 @@ Measured on the owner's laptop in 1.6.2:
 - **Guardrails for the 1.5B writer:** it cannot reason reliably. Compute every judgement in JS and send 3–6 short facts with comparisons already stated in words. Use one worked example per task (`EXAMPLES` in `ai_tools.py`). The engine rejects ungrounded numbers, copied example names and off-topic replies.
 - **First photo check:** it compiles the vision model and can take more than 120 s, so the studio waits up to 300 s.
 
+## Field kit (hardware readings, added 2026-12-07)
+
+- **Firmware:** `field-kit/` (PlatformIO; also builds with arduino-cli). One env per module: `hub`, `node`, `tag_a`, `tag_b`, `pen`, plus `native` for tests. The pin maps come from `GreenVision Techfest/3d_design/kit/make_circuits.py`. Flash steps, calibration and the bench checklist are in `field-kit/README.md`.
+- **Data path:** modules → ESP-NOW (packed structs + CRC16, `lib/gvkit/gv_packet.h`) → Hub. From the Hub it goes two ways:
+  - USB JSON lines (115200 baud) → studio `GV.field` (Web Serial);
+  - Wi-Fi, HMAC-signed → Worker `POST /field/readings`.
+- **Studio (`index.html`):**
+  - "Field kit" dock tab; module `GV.field`, just above `GV.ui`.
+  - `GV.field.ingestLine(line)` is the single entry point, for USB and tests alike.
+  - A MutationObserver on `#pBody` adds "Measured on site" to a point report: readings within 500 m and 24 h.
+  - Real readings go into `__gvAreaFacts` and into `/api/recommend` as `measured`. Demo data (`src: "sim"`) is labelled SIMULATED and is never synced, never in facts, never sent to the engine.
+- **Desktop:** `desktop/fieldkit.js` grants Web Serial to the studio's `file://` page only. It auto-picks a CH340/CP210x/ESP32-USB port. This ships in 1.6.3; on older apps the tab says Connect needs 1.6.3.
+- **Engine:** `/api/recommend` takes `measured {soil_pct, t_soil_c, cone_index_kpa, calibrated, source}`. `species_soil_ok` offers only low-water species when measured wetness is below 15. The response has `soil_source`.
+- **Worker:**
+  - Routes: `/field/devices` (register; returns the key once; re-registering rotates it), `/field/readings` (HMAC), `/field/latest`, `/field/sapling/<mac>` (public, soil only).
+  - Tables `field_devices` and `field_readings` are created on first use. Their record is in `worker/schema.sql`.
+  - Not deployed: deploying is the owner's step. Run the match check first.
+- **Tests:**
+  - `node worker/test/field.test.mjs`: the real Worker code against in-memory SQLite; 18 checks.
+  - `npx electron desktop/fieldtest.js` (add `--built` for `dist_app`): 26 checks, no hardware.
+  - `pio test -e native`: maths and packet tests (needs PlatformIO).
+  - arduino-cli with the installed ESP32 core 3.3.6 compiles all five (hub 86%, node 77%, tag_a/tag_b/pen 73% of flash), no warnings. The libraries are in the Arduino IDE's library folder.
+
 ## Releasing
 
 ### 1. Studio-only change (`index.html`): patch channel, no installer

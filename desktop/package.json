@@ -1,7 +1,7 @@
 {
   "name": "green-vision-desktop",
   "productName": "Green Vision",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "Green Vision \u2014 urban tree-planting prioritisation for Indian cities. Windows desktop edition.",
   "author": "Green Vision",
   "license": "SEE LICENSE IN ../LICENSE",
@@ -33,6 +33,7 @@
       "windows.js",
       "engine.js",
       "patch.js",
+      "fieldkit.js",
       "build/**/*",
       "config.json"
     ],

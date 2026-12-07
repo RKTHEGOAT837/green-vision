@@ -218,11 +218,21 @@ def species_soil_ok(
     species) never rules a species out."""
     if profile is None:
         return True
+    measured = None
     if isinstance(profile, dict):
         ph = profile.get("ph")
         texture_simple = profile.get("texture_simple")
+        measured = profile.get("measured_soil_pct")
     else:
         ph, texture_simple = profile.ph, profile.texture_simple
+    # Wetness measured on site by the field kit's capacitive probe (0 = dry
+    # air, 100 = water; a relative index, not volumetric content). Below 15
+    # the ground is close to air-dry: only the low-water species (half the
+    # catalogue) are offered, since anything else would depend on regular
+    # watering to establish. Satellite SMAP moisture is a 9 km average and
+    # is not used for this.
+    if measured is not None and measured < 15 and species.get("water_need") in ("medium", "high"):
+        return False
     if ph is not None:
         lo, hi = _parse_ph_range(species.get("soil_ph", "0-14"))
         if not (lo - 0.3 <= ph <= hi + 0.3):

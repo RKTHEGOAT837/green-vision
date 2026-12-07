@@ -816,6 +816,13 @@ class Engine:
                                 else round(plantable, 2)),
             "soil": prof.as_dict() if prof is not None else None,
         }
+        # Soil the Green Vision field kit measured near this point (the
+        # studio sends it only for real readings within 500 m and 24 h).
+        # It joins the SoilGrids/SMAP profile rather than replacing it: pH
+        # and texture still come from SoilGrids, wetness from the probe.
+        measured = _measured_soil(body.get("measured"))
+        if measured:
+            row["soil"] = {**(row["soil"] or {}), **measured}
         used = self._reasoning_label()
         if self.cfg.model.provider == "openvino":
             # ON THIS MACHINE: the matcher picks, the model explains.
@@ -853,6 +860,9 @@ class Engine:
                     facts.append(f"Soil pH: {sd['ph']}")
                 if sd.get("texture"):
                     facts.append(f"Soil texture: {sd['texture']}")
+                if sd.get("measured_soil_pct") is not None:
+                    facts.append("Soil wetness measured on site by the field kit: "
+                                 f"{round(sd['measured_soil_pct'])} on a scale from 0 (dry air) to 100 (water)")
             if names:
                 facts.append("Species chosen: " + ", ".join(names))
             said = ai_tools.write({"task": "justify_cell", "facts": facts})
@@ -882,6 +892,9 @@ class Engine:
             "justification": recs[0]["justification"] if recs else "",
             "species": species,
             "score": row["score"],
+            # Which soil the species check used, so the studio can say so.
+            "soil_source": ((row["soil"] or {}).get("measured_source")
+                            or ("SoilGrids / SMAP" if row["soil"] else None)),
         }
 
     # ------------------------------------------------------------------
@@ -1395,6 +1408,36 @@ class Engine:
             "context": k.get("context", ""),
             "soil_ph": k.get("soil_ph", ""),
         }
+
+
+def _measured_soil(m: Any) -> dict[str, Any] | None:
+    """Validate the studio's `measured` block (field-kit readings). Anything
+    out of range is dropped rather than trusted: these numbers change which
+    species are offered."""
+    if not isinstance(m, dict):
+        return None
+    def rng(k: str, lo: float, hi: float) -> float | None:
+        try:
+            v = float(m.get(k))
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) and lo <= v <= hi else None
+    out: dict[str, Any] = {}
+    soil = rng("soil_pct", 0.0, 100.0)
+    if soil is not None:
+        out["measured_soil_pct"] = round(soil, 1)
+    t = rng("t_soil_c", -10.0, 70.0)
+    if t is not None:
+        out["measured_t_soil_c"] = round(t, 1)
+    ci = rng("cone_index_kpa", 0.0, 20000.0)
+    if ci is not None:
+        out["measured_cone_index_kpa"] = round(ci)
+    if not out:
+        return None
+    out["measured_calibrated"] = bool(m.get("calibrated"))
+    src = str(m.get("source") or "Green Vision field kit")[:200]
+    out["measured_source"] = src + ("" if out["measured_calibrated"] else " (uncalibrated)")
+    return out
 
 
 def _num(v: Any, default: float) -> float:
