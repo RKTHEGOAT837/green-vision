@@ -65,7 +65,7 @@
 #include "gv_ai.h"
 #include <esp_timer.h>
 
-static const char* FW = "1.2.2";   // 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.3";   // 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 // Modules one Hub can look after. A bigger site adds Hubs (radio range, not
 // this number, is usually the limit); the app's module planner says how many.
@@ -113,6 +113,8 @@ struct Rx { uint8_t mac[6]; uint8_t len; uint8_t data[250]; };
 QueueHandle_t rxq;
 
 String hubId, wifiSsid, wifiPass, devKey, devName, apiUrl, lanToken;
+// Why the last Wi-Fi join failed (set from the Wi-Fi task, reported in hello).
+static volatile uint8_t wifiReason = 0; static volatile bool wifiReasonNew = false;
 WebServer web(80);
 bool webUp = false;
 static String newToken();
@@ -415,12 +417,23 @@ static void handlePacket(const Rx& r) {
 }
 
 // ---------------------------------------------------------------- app commands
+static const char* wifiErr() {
+  switch (wifiReason) {
+    case 0: return nullptr;
+    case WIFI_REASON_NO_AP_FOUND: return "not_found";
+    case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_MIC_FAILURE: return "wrong_password";
+    default: return "failed";
+  }
+}
 static void sendHello() {
   JsonDocument d;
   d["t"] = "hello"; d["fw"] = FW; d["hub"] = hubId;
   d["wifi"] = !wifiSsid.length() ? "off" : (WiFi.status() == WL_CONNECTED ? "ok" : "connecting");
   d["channel"] = channel; d["key"] = devKey.length() > 0; d["time"] = timeKnown;
   if (WiFi.status() == WL_CONNECTED) d["ip"] = WiFi.localIP().toString(); else d["ip"] = nullptr;
+  if (wifiSsid.length() && WiFi.status() != WL_CONNECTED && wifiErr()) { d["wifi_err"] = wifiErr(); d["wifi_code"] = wifiReason; }
+  if (wifiSsid.length()) d["ssid"] = wifiSsid;   // the name only, never the password
   d["lan_token"] = lanToken;
   d["queued"] = unsent(); d["log"] = logTag; d["last_id"] = nextId - 1;
   int used = 0; for (auto& x : devs) if (x.used) used++;
@@ -440,6 +453,7 @@ static void sendDevices() {
 }
 
 static void startWifi() {
+  wifiReason = 0;
   WiFi.disconnect(true);
   if (wifiSsid.length()) {
     WiFi.mode(WIFI_STA);
@@ -458,6 +472,21 @@ static void handleCommand(const String& line) {
   String c = d["cmd"] | "";
   if (c == "hello") { sendHello(); sendDevices(); }
   else if (c == "devices") sendDevices();
+  else if (c == "scan") {
+    // Networks the Hub can hear (2.4 GHz only: the ESP32 has no 5 GHz radio).
+    int n = WiFi.scanNetworks(false, false);
+    JsonDocument o; o["t"] = "networks";
+    JsonArray a = o["list"].to<JsonArray>();
+    for (int i = 0; i < n && a.size() < 20; i++) {
+      String id = WiFi.SSID(i); if (!id.length()) continue;
+      bool dup = false; for (JsonObject x : a) if (id == (const char*)(x["ssid"] | "")) { dup = true; break; }
+      if (dup) continue;   // results come strongest first
+      JsonObject x = a.add<JsonObject>();
+      x["ssid"] = id; x["rssi"] = WiFi.RSSI(i); x["ch"] = WiFi.channel(i); x["open"] = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    }
+    WiFi.scanDelete();
+    sendLine(o);
+  }
   else if (c == "since") {
     // Replay what the app has not seen, a few lines per loop (radio keeps running).
     String lg = d["log"] | "";
@@ -542,7 +571,14 @@ static void uploadTask(void*) {
     uint32_t gen0 = logGen;
     Cur c = upCur;
     int n = logRead(c, uploadedId, lines, UPLOAD_BATCH);
-    if (!n) { if (logGen == gen0) upCur = c; continue; }
+    // Nothing new: still check in every 5 minutes (an empty, signed batch), so
+    // the owner's app can tell the Hub is online when no module is reporting.
+    static uint32_t lastBeat = 0;
+    if (!n) {
+      if (logGen == gen0) upCur = c;
+      if (lastBeat && millis() - lastBeat < 300000UL) continue;
+    }
+    lastBeat = millis();
 
     // lan_ip / lan_token ride inside the signed body, so the owner's app can
     // find and read this Hub directly on the same network.
@@ -566,7 +602,7 @@ static void uploadTask(void*) {
     int code = http.POST(body);
     http.end();
     JsonDocument j; j["t"] = "sync"; j["code"] = code; j["sent"] = n; sendLine(j);
-    if (code >= 200 && code < 300) {
+    if (code >= 200 && code < 300 && n) {
       uploadedId = lineId(lines[n - 1]); prefs.putUInt("upid", uploadedId);
       upCur = logGen == gen0 ? c : Cur();   // the files rotated meanwhile: find our place by id
     } else if (code == 401 || code == 403) {
@@ -741,6 +777,12 @@ static void updateDisplay() {
 
 // ---------------------------------------------------------------- main
 void setup() {
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      uint8_t r = info.wifi_sta_disconnected.reason;
+      if (r != wifiReason) { wifiReason = r; wifiReasonNew = true; }
+    } else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) { wifiReason = 0; }
+  });
   Serial.begin(115200);
   pinMode(PIN_R, OUTPUT); pinMode(PIN_G, OUTPUT); pinMode(PIN_B, OUTPUT); pinMode(PIN_BUZ, OUTPUT);
   rgb(0, 0, 1);
@@ -786,6 +828,7 @@ void loop() {
   // ESP-NOW there so PAIR replies carry the right channel.
   static wl_status_t lastWs = WL_IDLE_STATUS;
   wl_status_t ws = WiFi.status();
+  if (wifiReasonNew) { wifiReasonNew = false; if (ws != WL_CONNECTED) sendHello(); }   // the app shows why it is not joining
   if (ws != lastWs) {
     lastWs = ws;
     if (ws == WL_CONNECTED) {

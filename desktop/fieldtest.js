@@ -75,8 +75,11 @@ const apiServer = http.createServer((req, res) => {
     if (u.pathname === "/field/latest") {
       if (!(mine && api.activated)) return sendJ(res, 403, { error: "activate first", needs_activation: true });
       return sendJ(res, 200, { ok: true,
-        hubs: [{ id: "gvk-1", hub: "hub-a1b2c3", fw: "1.1.0", lan_ip: "192.168.1.42", lan_token: LAN_TOKEN }],
-        readings: [{ device: "gvk-1", dev: "cc00000000c1", kind: "tag", seq: 3, ts: Date.now() - 300000, ts_src: "hub",
+        hubs: [{ id: "gvk-1", hub: "hub-a1b2c3", fw: "1.1.0", lan_ip: "192.168.1.42", lan_token: LAN_TOKEN },
+               ...(api.far ? [{ id: "gvk-2", hub: "hub-d4e5f6", fw: "1.2.3", last_seen: Date.now() - 60000 }] : [])],   // far away: only through the account
+        readings: [...(api.far ? [{ device: "gvk-2", dev: "dd00000000d1", kind: "node", seq: 9, ts: Date.now() - 120000, ts_src: "hub",
+                     lat: P[0] + 0.02, lon: P[1], cal: false, vbat_mv: 3700, v: { t_air_c: 31 } }] : []),
+                   { device: "gvk-1", dev: "cc00000000c1", kind: "tag", seq: 3, ts: Date.now() - 300000, ts_src: "hub",
                      lat: P[0] + 0.001, lon: P[1], cal: true, vbat_mv: 3800, v: { soil_pct: [30, 31, 33], soil_raw: [0, 0, 0], has_t: false } }] });
     }
     sendJ(res, 404, { error: "not found" });
@@ -264,11 +267,17 @@ app.whenReady().then(async () => {
       const m = [...h.querySelectorAll(".gvf-m")]; return { on: !h.classList.contains("off"), text: h.innerText, mods: m.length,
       onMods: m.filter(x => x.querySelector(".gvf-dot.on")).length, offText: m.filter(x => !x.querySelector(".gvf-dot.on")).map(x => x.innerText).join("|") }; })()`);
     check("kit status: the Hub is emphasised and shown connected over Wi-Fi", ks && ks.on && /Wi-Fi/.test(ks.text) && /firmware 1\.2\.2/.test(ks.text) && /4 of 48 modules/.test(ks.text), ks && ks.text.slice(0, 120));
-    check("kit status: one light per module, a silent Field Node shows not connected", ks && ks.mods === 4 && ks.onMods === 3 && /Not connected/.test(ks.offText) && /67 min ago/.test(ks.offText), ks && ks.mods + "/" + ks.onMods + " " + ks.offText);
+    check("kit status: one light per module, a silent Field Node shows not connected", ks && ks.mods === 5 && ks.onMods === 4 && /Not connected/.test(ks.offText) && /67 min ago/.test(ks.offText), ks && ks.mods + "/" + ks.onMods + " " + ks.offText);
 
     // 7. From the account.
     await js(`GV.field.pullCloud(true)`); await sleep(600);
     check("readings the Hub uploaded arrive from the account", await js(`!!GV.field._db()["cc00000000c1"] && GV.field._db()["cc00000000c1"].rows[0].src === "cloud"`));
+    api.far = true; await js(`GV.field.pullCloud(true)`); await sleep(500);
+    await js(`GV.ui.field()`); await sleep(400);
+    const far = await js(`(() => { const h = [...document.querySelectorAll("#gvDockBody .gvf-stat-hub")].find(x => /hub-d4e5f6/.test(x.innerText)); if (!h) return null;
+      const m = [...h.querySelectorAll(".gvf-m")]; return { on: !h.classList.contains("off"), text: h.innerText, mods: m.map(x => x.innerText).join("|"), lit: m.filter(x => x.querySelector(".gvf-dot.on")).length }; })()`);
+    check("kit status: a Hub away from this computer shows online via the account, with its module lit", far && far.on && /via your account/.test(far.text) && /Last check-in/.test(far.text) && far.lit === 1 && /from your account/.test(far.mods), far && far.text.slice(0, 160));
+    check("networks the Hub hears are taken in (Find networks)", await js(`GV.field.ingestLine('{"t":"networks","list":[{"ssid":"Home 2.4","rssi":-50,"ch":6,"open":false},{"ssid":"Cafe","rssi":-80,"ch":1,"open":true}]}') && GV.field.state.nets.length === 2`));
 
     // 8. Map layer, Area block, cost.
     await js(`GV.field.setLayer("ci")`); await sleep(400);
@@ -311,7 +320,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(SHOTS, "fieldkit.png"), (await win.capturePage()).toPNG());
     await js(`GV.field.setLayer(null); GV.field.clearDemo()`); await sleep(400);
     const left = await js(`document.querySelectorAll("#gvDockBody .gvf-card").length`);
-    check("Remove demo data leaves only the real devices", left === 4, left);
+    check("Remove demo data leaves only the real devices", left === 5, left);
 
     // 11. Another account on this computer, then signed out.
     await signIn("other@example.com", "tok-b"); await sleep(800);
@@ -324,7 +333,7 @@ app.whenReady().then(async () => {
     await js(`(() => { GV.auth.user = null; GV.field.onAuth(); })()`); await sleep(400);
     check("signed out: no kit markers on the map", (await js(`GV.field.state.layer ? GV.field.state.layer.getLayers().length : 0`)) === 0);
     await signIn("tester@example.com", "tok-a"); await sleep(800);
-    check("signing back in brings the first account's kit back", (await js(`GV.field.unlocked() && Object.keys(GV.field._db()).length`)) === 4);
+    check("signing back in brings the first account's kit back", (await js(`GV.field.unlocked() && Object.keys(GV.field._db()).length`)) === 5);
   } catch (e) {
     check("test ran to the end", false, e.message);
   }

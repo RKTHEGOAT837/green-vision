@@ -3960,6 +3960,7 @@ window.addEventListener("DOMContentLoaded",()=>{
 .gvf-m b{display:block;font-size:12px}.gvf-m .gvf-dot{margin-top:3px}.gvf-via{opacity:.6;font-size:10.5px}
 .gvf-m.plan{border-style:dashed;opacity:.65}.gvf-m.plan .gvf-dot{background:#6b7280}
 .gvf-planned{margin-top:8px}
+.gvf-nets{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0 2px}
 .gvf-mod.on{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 25%,transparent)}
 .gvf-mod b{display:block;font-size:13.5px}.gvf-mod span{display:block;font-size:11.5px;color:var(--ink-soft);margin-top:3px}
 .gvf-steps{margin:8px 0 12px 18px;padding:0;line-height:1.6}
@@ -13917,7 +13918,7 @@ GV.field = (() => {
   function onAuth() {
     const a = acct();
     if (a === lastAcct) return;
-    lastAcct = a; D = null; LAN.since = {}; LAN.ok = {}; LAN.err = {};
+    lastAcct = a; D = null; LAN.since = {}; LAN.ok = {}; LAN.err = {}; LAN.dev = {}; LAN.log = {}; F.cloudHubs = {}; F.nets = [];
     afterGate();
     checkKit(false).then(() => afterGate());
   }
@@ -14029,6 +14030,7 @@ GV.field = (() => {
       }
       repaintSoon(); return true;
     }
+    if (m.t === "networks") { F.nets = Array.isArray(m.list) ? m.list.filter(x => x && x.ssid) : []; F.netsAt = Date.now(); F.scanning = false; repaintSoon(); return true; }
     if (m.t === "devices") { F.devices = Array.isArray(m.list) ? m.list : []; F.devicesAt = Date.now(); repaintSoon(); return true; }
     if (m.t === "ack") { if (m.msg) note((m.ok ? "Hub: " : "Hub refused: ") + m.msg); return true; }
     if (m.t === "replay_done") {
@@ -14168,8 +14170,15 @@ GV.field = (() => {
     const r = await kitApi("/field/latest?days=" + (first || force ? 7 : 1));
     const j = r.j;
     if (r.status !== 200 || !j || !j.ok || !Array.isArray(j.readings)) return;
-    (j.hubs || []).forEach(h => rememberLan(h.hub, h.lan_ip, h.lan_token));
-    for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x), "cloud");
+    const byId = {};
+    F.cloudHubs = F.cloudHubs || {};
+    (j.hubs || []).forEach(h => {
+      rememberLan(h.hub, h.lan_ip, h.lan_token);
+      if (h.id && h.hub) byId[h.id] = h.hub;
+      const seen = +h.last_seen || 0;
+      if (h.hub) F.cloudHubs[h.hub] = { seen: seen && seen < 1e12 ? seen * 1000 : seen, fw: h.fw || "", at: Date.now() };
+    });
+    for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x, !x.hub && byId[x.device] ? { hub: byId[x.device] } : {}), "cloud");
   }
 
   /* ---------- the Hub on the same Wi-Fi or hotspot ----------
@@ -14749,7 +14758,7 @@ GV.field = (() => {
   const ageTxt = s => s == null ? "never heard" : s < 90 ? "heard just now" : s < 5400 ? "heard " + Math.round(s / 60) + " min ago" : s < 172800 ? "heard " + Math.round(s / 3600) + " h ago" : "heard " + Math.round(s / 86400) + " days ago";
   function statusHtml(all) {
     const now = Date.now(), plan = planGet();
-    const hubs = new Set(Object.keys(lanMap()));
+    const hubs = new Set(Object.keys(lanMap()).concat(Object.keys(F.cloudHubs || {})));
     if (F.hub && F.hub.hub && F.hub.hub !== "hub-000000") hubs.add(F.hub.hub);
     const real = Object.keys(all).filter(d => !all[d].sim && all[d].rows && all[d].rows.length);
     real.forEach(d => { const r = all[d].rows[all[d].rows.length - 1]; if (r.hub && r.hub !== "hub-000000") hubs.add(r.hub); });
@@ -14768,7 +14777,11 @@ GV.field = (() => {
       const lt = lanMap()[h] || {}, host = lt.manual || lt.ip;
       const wifi = !!(LAN.ok[h] && !LAN.err[h] && now - LAN.ok[h] < 60000);
       const ld = LAN.dev && LAN.dev[h] && LAN.dev[h].j && now - LAN.dev[h].at < 90000 ? LAN.dev[h] : null;
-      const on = usb || wifi;
+      // Online through the account: the Hub uploads every minute while modules
+      // report, and checks in every 5 minutes when none do (firmware 1.2.3+).
+      const ch = F.cloudHubs && F.cloudHubs[h];
+      const acct = !!(ch && ch.seen && now - ch.seen < 7 * 60000);
+      const on = usb || wifi || acct;
       const info = usb ? F.hub : ld ? ld.j : null;
       // Modules: the Hub's own list (USB or Wi-Fi), ages moved on to now.
       let list = null, via = "";
@@ -14780,14 +14793,17 @@ GV.field = (() => {
         if (seenMods.has(d)) return;
         const e = all[d], r = e.rows[e.rows.length - 1];
         if (r.hub !== h) return;    // which Hub is not known: listed on its own below, not guessed
-        mods.push(modCard(d, e.kind, (now - r.ts) / 1000, r.vbat, "its last reading in this app"));
+        mods.push(modCard(d, e.kind, (now - r.ts) / 1000, r.vbat, r.src === "cloud" ? "its last reading, from your account" : "its last reading in this app"));
       });
       const pills = (usb ? `<span class="gvf-pill">USB</span>` : "") + (wifi ? `<span class="gvf-pill">Wi-Fi${host ? " · " + esc(host) : ""}</span>` : "") +
+        (acct && !usb && !wifi ? `<span class="gvf-pill">Online · via your account</span>` : "") +
         (on ? "" : `<span class="gvf-pill off">Not connected</span>`);
       const rssi = ld && isFinite(ld.j.rssi) ? ld.j.rssi : null;
       const sig = rssi == null ? "" : " · Wi-Fi signal " + (rssi > -60 ? "strong" : rssi > -72 ? "good" : rssi > -82 ? "weak" : "very weak") + " (" + rssi + " dBm)";
       const nMods = info && isFinite(info.devices) ? info.devices : mods.length;
-      const sub = on
+      const sub = acct && !usb && !wifi && !info
+        ? `Last check-in with your account ${esc(ago(ch.seen))}${ch.fw ? " · firmware " + esc(ch.fw) : ""}. Readings arrive from your account about once a minute; on the same Wi-Fi this app reads the Hub directly.`
+        : on
         ? `firmware ${esc((info && info.fw) || "?")} · ${nMods} of ${esc((info && info.max_dev) || 48)} modules${sig}${info && info.queued ? " · " + info.queued + " readings waiting to upload" : ""}`
         : `${LAN.ok[h] ? "Last heard over Wi-Fi " + esc(ago(LAN.ok[h])) + ". " : ""}${host ? "Looking for it on Wi-Fi at " + esc(host) + ". " : ""}Plug it in by USB, or put this computer on the same Wi-Fi or hotspot as the Hub.`;
       const old = LAN.dev && LAN.dev[h] && LAN.dev[h].old && !usb
@@ -14815,20 +14831,27 @@ GV.field = (() => {
                `<div class="gvf-hubsub">Plug the Hub in by USB once. After you give it Wi-Fi (below), this app reaches it wirelessly whenever this computer is on the same Wi-Fi or hotspot.</div></div>` : "") +
       hubCards.join("") +
       (loose.length ? `<div class="gvf-planned"><b style="font-size:12px">${hubs.size ? "Other modules (which Hub they report to is not known)" : "Modules"}</b><div class="gvf-mods2">${loose.join("")}</div></div>` : "") + planned +
-      `<p class="gv-src">Green light: connected (the Hub heard the module within twice its wake interval plus a minute; Field Node every 5 min, Sapling Tag every 15 min, Penetrometer when pushed). Hub: connected while this app hears it by USB or on the same Wi-Fi.</p></div>`;
+      `<p class="gv-src">Green light: connected (the Hub heard the module within twice its wake interval plus a minute; Field Node every 5 min, Sapling Tag every 15 min, Penetrometer when pushed). Hub: connected while this app hears it by USB or on the same Wi-Fi, or while it keeps checking in with your account from anywhere (registered Hubs, firmware 1.2.3+).</p></div>`;
   }
   /* Wi-Fi, right after the Hub is plugged in: its name and password go to
      the Hub (this app does not keep the password). */
   function wifiHtml() {
     const h = F.hub || {};
     const on = h.wifi === "ok", trying = h.wifi === "connecting";
-    const state = on ? `On Wi-Fi${h.ip ? " at " + esc(h.ip) : ""}.` : trying ? "Joining the Wi-Fi…" : "Not on Wi-Fi.";
+    const nm = h.ssid ? `"${esc(h.ssid)}"` : "the network";
+    const why = !on && h.wifi_err === "not_found" ? ` The Hub cannot find ${nm}. Check the spelling (capitals count) or pick it from the list below; it must be 2.4 GHz (the Hub has no 5 GHz radio).`
+      : !on && h.wifi_err === "wrong_password" ? ` ${nm} turned down the password. Type it again and save.`
+      : !on && h.wifi_err === "failed" ? ` The last try to join ${nm} failed (code ${esc(h.wifi_code)}); it keeps trying.` : "";
+    const state = (on ? `On Wi-Fi${h.ssid ? " " + nm : ""}${h.ip ? " at " + esc(h.ip) : ""}.` : trying ? `Joining ${nm}…` : "Not on Wi-Fi.") + why;
+    const nets = (F.nets || []).slice().sort((a, b) => b.rssi - a.rssi);
+    const netHtml = F.scanning ? `<p class="gv-src">Looking for networks…</p>`
+      : nets.length ? `<div class="gvf-nets">${nets.map(n => `<button class="gv-mini" data-f="pickssid" data-ssid="${esc(n.ssid)}" title="channel ${esc(n.ch)}, ${esc(n.rssi)} dBm">${esc(n.ssid)} · ${n.rssi > -60 ? "strong" : n.rssi > -72 ? "good" : n.rssi > -82 ? "weak" : "very weak"}${n.open ? " · open" : ""}</button>`).join("")}</div><p class="gv-src">Networks the Hub can hear (2.4 GHz). Tap one to fill in its name.</p>` : "";
     const store1 = h.fw && vlt(h.fw, "1.2.1")
       ? `This Hub has firmware ${esc(h.fw)}: update it (Flash firmware…) to 1.2.1 so it keeps readings while offline and this app catches up by itself.`
       : `The Hub keeps every reading on its own memory (about 2,500) when there is no Wi-Fi${h.queued ? `; ${h.queued} are waiting to upload to your account` : ""}. When Wi-Fi is back it uploads them by itself, and this app catches up whenever you plug the Hub in or share its Wi-Fi.`;
     return `<div class="section"><h3>Wi-Fi</h3>` +
       `<p style="margin:0 0 6px;font-size:12.5px">${state}${h.key ? " Registered to your account." : ""}</p>` +
-      `<div class="gvf-cal"><input type="text" placeholder="Wi-Fi or hotspot name" id="gvfSsid" autocomplete="off" style="width:150px"><input type="password" placeholder="password" id="gvfPass" autocomplete="off" style="width:120px"><button class="gv-mini gv-mini-ai" data-f="wifi">Save to Hub</button>${on || trying ? `<button class="gv-mini" data-f="wifioff">Wi-Fi off</button>` : ""}</div>` +
+      `<div class="gvf-cal"><input type="text" placeholder="Wi-Fi or hotspot name" id="gvfSsid" autocomplete="off" style="width:150px"><input type="password" placeholder="password" id="gvfPass" autocomplete="off" style="width:120px"><button class="gv-mini gv-mini-ai" data-f="wifi">Save to Hub</button><button class="gv-mini" data-f="scan">Find networks</button>${on || trying ? `<button class="gv-mini" data-f="wifioff">Wi-Fi off</button>` : ""}</div>` + netHtml +
       (h.key ? "" : `<div class="gv-briefbtns"><button class="gv-mini" data-f="register">Register this Hub to my account</button></div><p class="gv-src">Registering lets the Hub upload to your account over Wi-Fi, so readings reach every computer you sign in on.</p>`) +
       `<p class="gv-src">${store1}</p>` +
       (F.sync ? `<p class="gv-src">${esc(F.sync)}</p>` : "") + `</div>`;
@@ -14936,6 +14959,12 @@ GV.field = (() => {
         if (f === "cleardemo") return clearDemo();
         if (f === "cloud") { await pullCloud(true); return note("Fetched readings from your account"); }
         if (f === "devices") return send({ cmd: "devices" });
+        if (f === "scan") {
+          if (F.hub && F.hub.fw && vlt(F.hub.fw, "1.2.3")) return note("Finding networks needs Hub firmware 1.2.3 (Flash firmware…)");
+          F.scanning = true; repaintSoon(); setTimeout(() => { if (F.scanning) { F.scanning = false; repaintSoon(); } }, 12000);
+          return send({ cmd: "scan" });
+        }
+        if (f === "pickssid") { const i = document.getElementById("gvfSsid"); if (i) { i.value = el.dataset.ssid || ""; const pw = document.getElementById("gvfPass"); if (pw) pw.focus(); } return; }
         if (f === "register") return registerHub();
         if (f === "forget") return send({ cmd: "forget" });
         if (f === "wifioff") return send({ cmd: "wifi", ssid: "", pass: "" });
