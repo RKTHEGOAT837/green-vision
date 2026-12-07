@@ -20,7 +20,19 @@ CREATE TABLE IF NOT EXISTS field_devices (
   secret TEXT NOT NULL,
   fw TEXT,
   created INTEGER NOT NULL,
-  last_seen INTEGER
+  last_seen INTEGER,
+  lan_ip TEXT,                   -- the Hub's private Wi-Fi address, for direct reads on the same network
+  lan_token TEXT                 -- what the Hub's local reader asks for; returned only to the owner
+);
+-- One activation code per kit. Only SHA-256("gvkit:" + the 16 characters) is
+-- stored; scripts/make_kit_codes.js makes them. The first account to enter a
+-- code owns it, and every /field route except /field/readings needs one.
+CREATE TABLE IF NOT EXISTS field_codes (
+  hash TEXT PRIMARY KEY,
+  kit TEXT,                      -- label printed on the kit, e.g. kit-001
+  created INTEGER NOT NULL,
+  redeemed_by TEXT,              -- account email, NULL until used
+  redeemed_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS field_readings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

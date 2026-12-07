@@ -69,7 +69,7 @@ const patch = (() => {
   }
 })();
 const engine = require("./engine");
-const { allowFieldKitSerial } = require("./fieldkit");
+const { allowFieldKitSerial, registerFirmwareIpc } = require("./fieldkit");
 
 const PROTOCOL = "greenvision";
 const isDev = !app.isPackaged;
@@ -428,6 +428,7 @@ ipcMain.handle("gv:locate", () => new Promise(resolve => {
    the bundled Python engine is stopped rather than left behind as an orphan
    process holding its port. */
 ipcMain.handle("gv:quit", () => { app.quit(); return true; });
+registerFirmwareIpc(ipcMain, () => [APP_DIR, SHIPPED_DIR]);
 
 /* What studio is running, and a way back to the shipped one.
 

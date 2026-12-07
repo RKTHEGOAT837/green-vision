@@ -120,25 +120,30 @@ Measured on the owner's laptop in 1.6.2:
 ## Field kit (hardware readings, added 2026-12-07)
 
 - **Firmware:** `field-kit/` (PlatformIO; also builds with arduino-cli). One env per module: `hub`, `node`, `tag_a`, `tag_b`, `pen`, plus `native` for tests. The pin maps come from `GreenVision Techfest/3d_design/kit/make_circuits.py`. Flash steps, calibration and the bench checklist are in `field-kit/README.md`.
-- **Data path:** modules → ESP-NOW (packed structs + CRC16, `lib/gvkit/gv_packet.h`) → Hub. From the Hub it goes two ways:
+- **Data path:** modules → ESP-NOW (packed structs + CRC16, `lib/gvkit/gv_packet.h`) → Hub. From the Hub it goes three ways:
   - USB JSON lines (115200 baud) → studio `GV.field` (Web Serial);
-  - Wi-Fi, HMAC-signed → Worker `POST /field/readings`.
+  - local Wi-Fi: the Hub serves `GET /api/readings?since=<id>` on port 80 (mDNS `hub-xxxxxx.local`), needing its LAN token in `X-GV-Token`; the studio polls it every 15 s (desktop only, not on https);
+  - Wi-Fi, HMAC-signed → Worker `POST /field/readings`. The signed body also carries `lan_ip` and `lan_token`, which `/field/latest` returns to the owner, so the app can find the Hub on the same network without USB.
+- **Accounts and activation (everything is gated):**
+  - Every kit feature needs a signed-in, verified account with a kit activated on it: `GV.field.unlocked()`. Locked, the tab shows sign-in or the code form, readings are refused, and nothing reaches reports, the engine, the map, the cost or the flash page.
+  - Codes: one per kit. `node scripts/make_kit_codes.js N [--from K]` writes gitignored `kit-codes/codes-<date>.csv` (the codes, for the boxes) and `.sql` (only SHA-256 of `"gvkit:"+code`). Load the `.sql` into D1 with `wrangler d1 execute green-vision --remote --file …`. Never print or commit the CSV.
+  - `/field/activate` (first account wins; 409 for any other account), `/field/status`. `/field/devices`, `/field/latest` answer 403 `{needs_activation}` until activated; `/field/sapling/<mac>` needs sign-in.
+  - Studio data is stored per account (`field.<name>:<email>` keys) and the activation is cached per email; the cache lets a kit work offline over USB/local Wi-Fi. The server enforces the gate for everything stored in the account; the local gate is in the app.
 - **Studio (`index.html`):**
-  - "Field kit" dock tab; module `GV.field`, just above `GV.ui`.
+  - "Field kit" dock tab; module `GV.field`, just above `GV.ui`. Activation block also in the account sheet (`#gvpKit`, `gvuProfile`). `renderAuthBtn` calls `GV.field.onAuth()`.
   - `GV.field.ingestLine(line)` is the single entry point, for USB and tests alike.
-  - A MutationObserver on `#pBody` adds "Measured on site" to a point report: readings within 500 m and 24 h.
-  - Real readings go into `__gvAreaFacts` and into `/api/recommend` as `measured`. Demo data (`src: "sim"`) is labelled SIMULATED and is never synced, never in facts, never sent to the engine.
-- **Desktop:** `desktop/fieldkit.js` grants Web Serial to the studio's `file://` page only. It auto-picks a CH340/CP210x/ESP32-USB port. This ships in 1.6.3; on older apps the tab says Connect needs 1.6.3.
-- **Engine:** `/api/recommend` takes `measured {soil_pct, t_soil_c, cone_index_kpa, calibrated, source}`. `species_soil_ok` offers only low-water species when measured wetness is below 15. The response has `soil_source`.
-- **Worker:**
-  - Routes: `/field/devices` (register; returns the key once; re-registering rotates it), `/field/readings` (HMAC), `/field/latest`, `/field/sapling/<mac>` (public, soil only).
-  - Tables `field_devices` and `field_readings` are created on first use. Their record is in `worker/schema.sql`.
-  - Not deployed: deploying is the owner's step. Run the match check first.
+  - A MutationObserver on `#pBody` adds "Measured on site" to a point report: readings within 500 m and 24 h (penetrometer: 6 months).
+  - Map layers (soil, dust, WBGT, compaction) with a Leaflet legend; Area panel block `areaBlock()` before `.gv-areaacts`; `computeCost` adds "Larger pits for compacted soil (measured)" at +50% of `PLANT_OPS.pit` when the median calibrated cone index under the plot is ≥ 2,000 kPa (USDA NRCS root-limiting; the 50% is labelled a planning allowance).
+  - Real readings go into `__gvAreaFacts`, `/api/recommend` and `/api/species` as `measured`. Demo data (`src: "sim"`) is labelled SIMULATED and is never synced, never in facts, never sent to the engine.
+  - Flash firmware page (`openFlasher`): esptool-js 0.7.1 vendored as `vendor/esptool.js` (classic script, `window.esptoolJs`; Apache-2.0, `vendor/esptool.LICENSE.txt`). Writes bootloader/partitions/boot_app0/app separately (NVS at 0x9000 survives) after checking each file's SHA-256 against the manifest.
+- **Firmware images:** `python scripts/build_firmware.py [modules]` compiles with arduino-cli into `field-kit/release/<module>/` + `manifest.json` (committed). `build_static.py --keep-local-osm` (desktop builds only) copies them to `dist_app/firmware/` and `esptool.js` beside the page. The desktop reads them through `gv:firmware` (`desktop/fieldkit.js`, fixed name pattern only; falls back from a patch dir to the shipped studio).
+- **Desktop:** `desktop/fieldkit.js` grants Web Serial to the studio's `file://` page only and auto-picks a CH340/CP210x/ESP32-USB port. Ships in 1.6.3; on older apps the tab says Connect needs 1.6.3.
+- **Engine:** `/api/recommend` and `/api/species` take `measured {soil_pct, t_soil_c, cone_index_kpa, calibrated, source}`. `species_soil_ok` offers only low-water species when measured wetness is below 15. Responses carry `soil_source`.
+- **Worker:** tables `field_devices` (with `lan_ip`, `lan_token`), `field_codes`, `field_readings`, created on first use; record in `worker/schema.sql`. Not deployed until the owner runs wrangler: run the match check first, then load the kit codes.
 - **Tests:**
-  - `node worker/test/field.test.mjs`: the real Worker code against in-memory SQLite; 18 checks.
-  - `npx electron desktop/fieldtest.js` (add `--built` for `dist_app`): 26 checks, no hardware.
+  - `node worker/test/field.test.mjs`: the real Worker code against in-memory SQLite, activation included.
+  - `npx electron desktop/fieldtest.js` (add `--built` for `dist_app`): sign-in and activation gating, USB lines, Wi-Fi Hub and API stand-ins, layers, area, cost, flash page. No hardware.
   - `pio test -e native`: maths and packet tests (needs PlatformIO).
-  - arduino-cli with the installed ESP32 core 3.3.6 compiles all five (hub 86%, node 77%, tag_a/tag_b/pen 73% of flash), no warnings. The libraries are in the Arduino IDE's library folder.
 
 ## Releasing
 

@@ -30,4 +30,25 @@ function allowFieldKitSerial(win) {
   });
 }
 
-module.exports = { allowFieldKitSerial, FIELD_KIT_USB_VENDORS };
+/* ---------- field kit: the firmware images for the Flash firmware page ----------
+   The studio runs from file://, where fetch() cannot read files, so it asks
+   here. Only the manifest and the four parts of the five known modules can
+   be read: the name is matched against a fixed pattern, never joined into a
+   path as given. The studio may run from a downloaded patch (APP_DIR), which
+   need not carry firmware, so the shipped copy is the fallback. */
+const FIRMWARE_NAME = /^(?:manifest\.json|(?:hub|node|tag_a|tag_b|pen)\/(?:bootloader|partitions|boot_app0|app)\.bin)$/;
+function registerFirmwareIpc(ipcMain, dirs) {
+  const fs = require("fs");
+  const path = require("path");
+  ipcMain.handle("gv:firmware", async (_e, name) => {
+    name = String(name || "");
+    if (!FIRMWARE_NAME.test(name)) return { error: "not a firmware file" };
+    for (const d of dirs()) {
+      const p = path.join(d, "firmware", ...name.split("/"));
+      try { return { data: new Uint8Array(await fs.promises.readFile(p)) }; } catch (_) {}
+    }
+    return { error: "this build has no firmware files" };
+  });
+}
+
+module.exports = { allowFieldKitSerial, registerFirmwareIpc, FIELD_KIT_USB_VENDORS, FIRMWARE_NAME };

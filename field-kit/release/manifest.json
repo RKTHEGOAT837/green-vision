@@ -1,0 +1,166 @@
+{
+ "built": "2026-12-07",
+ "core": "esp32 3.3.6",
+ "modules": {
+  "hub": {
+   "label": "Hub (ESP32 DevKit V1)",
+   "chip": "ESP32",
+   "version": "1.2.0",
+   "board": "esp32:esp32:esp32",
+   "parts": [
+    {
+     "file": "bootloader.bin",
+     "offset": 4096,
+     "size": 25184,
+     "sha256": "7b606bcb0dc4865b8adea291638f5746abceb0b0f1f727b0b95e27b55f566e16"
+    },
+    {
+     "file": "partitions.bin",
+     "offset": 32768,
+     "size": 3072,
+     "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+     "file": "boot_app0.bin",
+     "offset": 57344,
+     "size": 8192,
+     "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+     "file": "app.bin",
+     "offset": 65536,
+     "size": 1203680,
+     "sha256": "cd8af7d1b30e1bd05a153c174653c7a5ab2dd2bf332e8bfa77afa14d711070ca"
+    }
+   ]
+  },
+  "node": {
+   "label": "Field Node (ESP32-C3)",
+   "chip": "ESP32-C3",
+   "version": "1.0.0",
+   "board": "esp32:esp32:esp32c3:CDCOnBoot=cdc",
+   "parts": [
+    {
+     "file": "bootloader.bin",
+     "offset": 0,
+     "size": 19664,
+     "sha256": "9706794232c595534797125bda6d1dff5801d4b82fe7654d53e714d86e765362"
+    },
+    {
+     "file": "partitions.bin",
+     "offset": 32768,
+     "size": 3072,
+     "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+     "file": "boot_app0.bin",
+     "offset": 57344,
+     "size": 8192,
+     "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+     "file": "app.bin",
+     "offset": 65536,
+     "size": 1012208,
+     "sha256": "56a0355602296b0d80bc11a645a7cffc387e6b02d737ddf602bc1463bb4aba78"
+    }
+   ]
+  },
+  "tag_a": {
+   "label": "Sapling Tag A, with soil thermometer (ESP32-C3)",
+   "chip": "ESP32-C3",
+   "version": "1.0.0",
+   "board": "esp32:esp32:esp32c3:CDCOnBoot=cdc",
+   "parts": [
+    {
+     "file": "bootloader.bin",
+     "offset": 0,
+     "size": 19664,
+     "sha256": "9706794232c595534797125bda6d1dff5801d4b82fe7654d53e714d86e765362"
+    },
+    {
+     "file": "partitions.bin",
+     "offset": 32768,
+     "size": 3072,
+     "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+     "file": "boot_app0.bin",
+     "offset": 57344,
+     "size": 8192,
+     "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+     "file": "app.bin",
+     "offset": 65536,
+     "size": 968672,
+     "sha256": "bf50abc058005a5b384ba437277c56f585ab770f9be1453128df5c7f3048056e"
+    }
+   ]
+  },
+  "tag_b": {
+   "label": "Sapling Tag B (ESP32-C3)",
+   "chip": "ESP32-C3",
+   "version": "1.0.0",
+   "board": "esp32:esp32:esp32c3:CDCOnBoot=cdc",
+   "parts": [
+    {
+     "file": "bootloader.bin",
+     "offset": 0,
+     "size": 19664,
+     "sha256": "9706794232c595534797125bda6d1dff5801d4b82fe7654d53e714d86e765362"
+    },
+    {
+     "file": "partitions.bin",
+     "offset": 32768,
+     "size": 3072,
+     "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+     "file": "boot_app0.bin",
+     "offset": 57344,
+     "size": 8192,
+     "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+     "file": "app.bin",
+     "offset": 65536,
+     "size": 964448,
+     "sha256": "4c2d1fa985b67d5dc098b54d354218dd4c5777b41da777a84219f5ae6d5845e4"
+    }
+   ]
+  },
+  "pen": {
+   "label": "Penetrometer (ESP32-C3)",
+   "chip": "ESP32-C3",
+   "version": "1.0.0",
+   "board": "esp32:esp32:esp32c3:CDCOnBoot=cdc",
+   "parts": [
+    {
+     "file": "bootloader.bin",
+     "offset": 0,
+     "size": 19664,
+     "sha256": "9706794232c595534797125bda6d1dff5801d4b82fe7654d53e714d86e765362"
+    },
+    {
+     "file": "partitions.bin",
+     "offset": 32768,
+     "size": 3072,
+     "sha256": "148b959cbff1c38aa8e1d5c0ba9d612c54997b945e56a63f41223eef650653a1"
+    },
+    {
+     "file": "boot_app0.bin",
+     "offset": 57344,
+     "size": 8192,
+     "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0"
+    },
+    {
+     "file": "app.bin",
+     "offset": 65536,
+     "size": 957936,
+     "sha256": "7e2c0e0f7b2b038bbb3a855b053cf94765b049a7ae91c97e0205e5b44b89cf91"
+    }
+   ]
+  }
+ }
+}

@@ -520,7 +520,8 @@ const FIELD_MAX_BATCH = 100;
 const FIELD_MAX_BODY = 200000;
 async function fieldEnsure() {
   await DB.batch([
-    DB.prepare("CREATE TABLE IF NOT EXISTS field_devices (id TEXT PRIMARY KEY, owner TEXT NOT NULL, hub TEXT NOT NULL, secret TEXT NOT NULL, fw TEXT, created INTEGER NOT NULL, last_seen INTEGER)"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_devices (id TEXT PRIMARY KEY, owner TEXT NOT NULL, hub TEXT NOT NULL, secret TEXT NOT NULL, fw TEXT, created INTEGER NOT NULL, last_seen INTEGER, lan_ip TEXT, lan_token TEXT)"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_codes (hash TEXT PRIMARY KEY, kit TEXT, created INTEGER NOT NULL, redeemed_by TEXT, redeemed_at INTEGER)"),
     DB.prepare("CREATE TABLE IF NOT EXISTS field_readings (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, dev TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, measured_at INTEGER NOT NULL, ts_src TEXT NOT NULL, received INTEGER NOT NULL, lat REAL, lon REAL, cal INTEGER NOT NULL DEFAULT 0, vbat_mv INTEGER, raw_json TEXT NOT NULL)"),
     DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS field_readings_uniq ON field_readings (device, dev, seq, measured_at)"),
     DB.prepare("CREATE INDEX IF NOT EXISTS field_readings_dev ON field_readings (dev, measured_at)")
@@ -538,6 +539,45 @@ function sameText(a, b) {
   for (let i = 0; i < Math.min(a.length, b.length); i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+/* Activation. Every kit ships with its own code (scripts/make_kit_codes.js
+   makes them). Redeeming one ties it to the signed-in account for good: it
+   then works on every computer that account signs in on, and on no other
+   account. Only a SHA-256 of the code is stored, so a leaked table does not
+   leak working codes (unlike the Hub keys, a code is only ever compared,
+   never used to sign anything). */
+function normaliseCode(c) {
+  const s = String(c || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return s.length === 18 && s.startsWith("GV") ? s.slice(2) : s;   // "GV-" prefix is optional
+}
+async function codeHash(norm) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("gvkit:" + norm));
+  return hexOf(d);
+}
+async function fieldKitOf(email) {
+  await fieldEnsure();
+  return await DB.prepare("SELECT kit, redeemed_at FROM field_codes WHERE redeemed_by = ? ORDER BY redeemed_at LIMIT 1").bind(email).first();
+}
+const NEEDS_ACTIVATION = () => json(403, { error: "activate the field kit on this account first", needs_activation: true });
+async function fieldActivate(email, body) {
+  await fieldEnsure();
+  const norm = normaliseCode(body.code);
+  if (norm.length !== 16) { await new Promise(r => setTimeout(r, 400)); return json(400, { error: "that is not a kit code (it has 16 letters and digits)" }); }
+  const h = await codeHash(norm);
+  const row = await DB.prepare("SELECT kit, redeemed_by FROM field_codes WHERE hash = ?").bind(h).first();
+  // The same answer and the same delay for an unknown code and a used one
+  // would hide which codes exist; a used code gets its own message because
+  // its owner needs to know it is spoken for, and guessing 80-bit codes is
+  // not made easier by that.
+  if (!row) { await new Promise(r => setTimeout(r, 600)); return json(404, { error: "that code is not valid" }); }
+  if (row.redeemed_by && row.redeemed_by !== email) return json(409, { error: "that code is already activated on another account" });
+  if (!row.redeemed_by) {
+    const r = await DB.prepare("UPDATE field_codes SET redeemed_by = ?, redeemed_at = ? WHERE hash = ? AND redeemed_by IS NULL")
+      .bind(email, Date.now(), h).run();
+    if (!r.meta || !r.meta.changes) return json(409, { error: "that code is already activated on another account" });
+  }
+  return json(200, { ok: true, activated: true, kit: row.kit || null });
+}
+
 async function fieldRegister(email, body) {
   await fieldEnsure();
   const hub = String(body.hub || "").replace(/[^a-z0-9-]/gi, "").slice(0, 32);
@@ -579,7 +619,9 @@ async function fieldUpload(req, body, rawText) {
     const v = r && r.v;
     const ok = r && FIELD_KINDS.has(r.kind) && /^[0-9a-f]{12}$/.test(String(r.dev || "")) &&
       Number.isInteger(r.seq) && r.seq >= 0 && v && typeof v === "object" && !Array.isArray(v);
-    const raw = ok ? JSON.stringify(v) : "";
+    // The Hub's own analysis of the reading (firmware 1.2.0+) rides along as _ai.
+    const ai = ok && r.ai && typeof r.ai === "object" && !Array.isArray(r.ai) ? r.ai : null;
+    const raw = ok ? JSON.stringify(ai ? Object.assign({}, v, { _ai: ai }) : v) : "";
     if (!ok || raw.length > 4000) { skipped++; continue; }
     // A reading from the future is a clock fault, and one from a month ago
     // is not "latest" of anything: neither is stored with its own time.
@@ -608,7 +650,14 @@ async function fieldUpload(req, body, rawText) {
         .bind(...vals, id, r.dev, r.seq, now - 864e5));
     }
   }
-  stmts.push(DB.prepare("UPDATE field_devices SET last_seen = ? WHERE id = ?").bind(now, id));
+  // The Hub's address on its own Wi-Fi and the token its local reader asks
+  // for, so the owner's app on the same network can read it directly. Both
+  // come inside the signed body. Only private (RFC 1918) addresses are kept.
+  const ip = String(body.lan_ip || "");
+  const lan = /^(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/.test(ip) ? ip : null;
+  const tok = /^[0-9a-f]{32}$/.test(String(body.lan_token || "")) ? body.lan_token : null;
+  stmts.push(DB.prepare("UPDATE field_devices SET last_seen = ?, lan_ip = COALESCE(?, lan_ip), lan_token = COALESCE(?, lan_token), fw = COALESCE(?, fw) WHERE id = ?")
+    .bind(now, lan, tok, typeof body.fw === "string" ? body.fw.slice(0, 16) : null, id));
   await DB.batch(stmts);
   // Keep the table to a year per device: the app shows days, not seasons.
   if (Math.random() < 0.02) await DB.prepare("DELETE FROM field_readings WHERE measured_at < ?").bind(now - 365 * 864e5).run();
@@ -617,8 +666,9 @@ async function fieldUpload(req, body, rawText) {
 function fieldRow(r) {
   let v = {};
   try { v = JSON.parse(r.raw_json); } catch {}
+  const ai = v && v._ai; if (v) delete v._ai;
   return { device: r.device, dev: r.dev, kind: r.kind, seq: r.seq, ts: r.measured_at, ts_src: r.ts_src,
-           lat: r.lat, lon: r.lon, cal: !!r.cal, vbat_mv: r.vbat_mv || 0, v };
+           lat: r.lat, lon: r.lon, cal: !!r.cal, vbat_mv: r.vbat_mv || 0, v, ...(ai ? { ai } : {}) };
 }
 async function fieldLatest(email, url) {
   await fieldEnsure();
@@ -627,11 +677,11 @@ async function fieldLatest(email, url) {
     "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
     "WHERE d.owner = ? AND r.measured_at > ? ORDER BY r.measured_at DESC LIMIT 3000")
     .bind(email, Date.now() - days * 864e5).all()).results || [];
-  const hubs = (await DB.prepare("SELECT id, hub, fw, created, last_seen FROM field_devices WHERE owner = ?").bind(email).all()).results || [];
+  const hubs = (await DB.prepare("SELECT id, hub, fw, created, last_seen, lan_ip, lan_token FROM field_devices WHERE owner = ?").bind(email).all()).results || [];
   return json(200, { ok: true, hubs, readings: rows.map(fieldRow) });
 }
-/* A sapling's public page: the newest soil reading for one sensor (the id
-   an NFC sticker on the tree carries), and nothing about whose it is. */
+/* One sapling's newest soil reading (the id an NFC sticker on the tree
+   carries), for any signed-in account, and nothing about whose it is. */
 async function fieldSapling(dev) {
   await fieldEnsure();
   const r = await DB.prepare("SELECT * FROM field_readings WHERE dev = ? AND kind IN ('tag','node') ORDER BY measured_at DESC LIMIT 1").bind(dev).first();
@@ -1915,6 +1965,9 @@ async function handle(req) {
       return await fieldUpload(req, body, rawText);
     }
     if (method === "GET" && /^\/field\/sapling\/[0-9a-f]{12}$/.test(path)) {
+      // Kit data is for signed-in accounts only, this view included.
+      const s0 = bearer ? await getFresh("sess:" + bearer) : null;
+      if (!s0) return json(401, { error: "sign in first" });
       return await fieldSapling(path.slice("/field/sapling/".length));
     }
 
@@ -1926,7 +1979,7 @@ async function handle(req) {
        path nobody serves gets the 404 it deserves, signed in or not. */
     const AUTHED = new Set(["/me", "/projects", "/projects/delete", "/library",
       "/library/delete", "/chats", "/chats/clear", "/history",
-      "/field/devices", "/field/latest"]);
+      "/field/devices", "/field/latest", "/field/activate", "/field/status"]);
     if (!AUTHED.has(path)) return json(404, { error: "not found", path });
 
     const sess = bearer ? await getFresh("sess:" + bearer) : null;
@@ -1981,10 +2034,21 @@ async function handle(req) {
     }
 
     /* ---------- field kit: register a Hub, read its readings ---------- */
+    if (method === "POST" && path === "/field/activate") {
+      return await fieldActivate(email, body);
+    }
+    if (method === "GET" && path === "/field/status") {
+      const k = await fieldKitOf(email);
+      return json(200, { ok: true, activated: !!k, kit: k ? k.kit : null, since: k ? k.redeemed_at : null });
+    }
+    // The kit's own routes need an activated account, here and not only in
+    // the app: the app's lock is a convenience, this is the control.
     if (method === "POST" && path === "/field/devices") {
+      if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
       return await fieldRegister(email, body);
     }
     if (method === "GET" && path === "/field/latest") {
+      if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
       return await fieldLatest(email, url);
     }
 

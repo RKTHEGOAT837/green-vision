@@ -5,7 +5,7 @@
 // It signs uploads exactly as the Hub firmware does (HMAC-SHA256 of the
 // raw body, key used as its ASCII text; field-kit/src/hub/main.cpp).
 import { DatabaseSync } from "node:sqlite";
-import { createHmac } from "node:crypto";
+import { createHmac, createHash } from "node:crypto";
 import worker from "../src/index.js";
 
 const sql = new DatabaseSync(":memory:");
@@ -36,8 +36,32 @@ sql.prepare("INSERT INTO kv (k, v) VALUES (?, ?)").run("sess:tok-a", JSON.string
 sql.prepare("INSERT INTO kv (k, v) VALUES (?, ?)").run("sess:tok-b", JSON.stringify({ email: "other@example.com", expires: Date.now() + 1e9 }));
 const auth = t => ({ "Content-Type": "application/json", Authorization: "Bearer " + t });
 
+// 0. Activation. Codes are stored as SHA-256 of "gvkit:" + the 16 characters.
+const codeRow = c => createHash("sha256").update("gvkit:" + c).digest("hex");
+await worker.fetch(new Request(BASE + "/health"), env);       // nothing created yet
+await call("/field/status", { headers: auth("tok-a") });      // creates the tables
+sql.prepare("INSERT INTO field_codes (hash, kit, created) VALUES (?, ?, ?)").run(codeRow("ABCD2345EFGH6789"), "kit-001", Date.now());
+sql.prepare("INSERT INTO field_codes (hash, kit, created) VALUES (?, ?, ?)").run(codeRow("ZZZZ2345EFGH6789"), "kit-002", Date.now());
+let r = await call("/field/status");
+check("status needs sign-in", r.status === 401, r);
+r = await call("/field/devices", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3" }), headers: auth("tok-a") });
+check("registering a Hub before activation is refused", r.status === 403 && r.j.needs_activation, r);
+r = await call("/field/latest", { headers: auth("tok-a") });
+check("reading before activation is refused", r.status === 403 && r.j.needs_activation, r);
+r = await call("/field/activate", { method: "POST", body: JSON.stringify({ code: "ABCD-2345-EFGH-0000" }), headers: auth("tok-a") });
+check("a wrong code is refused", r.status === 404, r);
+r = await call("/field/activate", { method: "POST", body: JSON.stringify({ code: "gv-abcd-2345-efgh-6789" }), headers: auth("tok-a") });
+check("the kit's code activates the account (any case, dashes, GV prefix)", r.status === 200 && r.j.activated && r.j.kit === "kit-001", r);
+r = await call("/field/activate", { method: "POST", body: JSON.stringify({ code: "ABCD2345EFGH6789" }), headers: auth("tok-a") });
+check("entering it again on the same account is fine", r.status === 200, r);
+r = await call("/field/activate", { method: "POST", body: JSON.stringify({ code: "ABCD2345EFGH6789" }), headers: auth("tok-b") });
+check("the same code on another account is refused", r.status === 409, r);
+r = await call("/field/status", { headers: auth("tok-a") });
+check("status says activated, with the kit", r.status === 200 && r.j.activated && r.j.kit === "kit-001", r);
+check("the code itself is not stored", !JSON.stringify(sql.prepare("SELECT * FROM field_codes").all()).includes("ABCD2345"));
+
 // 1. Registering needs a session.
-let r = await call("/field/devices", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3" }), headers: { "Content-Type": "application/json" } });
+r = await call("/field/devices", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3" }), headers: { "Content-Type": "application/json" } });
 check("register without sign-in is 401", r.status === 401, r);
 
 r = await call("/field/devices", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3", fw: "1.0.0" }), headers: auth("tok-a") });
@@ -47,9 +71,10 @@ const device = r.j.device, key1 = r.j.key;
 // 2. A correctly signed upload is stored; the same batch again adds nothing.
 const now = Date.now();
 const batch = {
-  device, fw: "1.0.0", readings: [
+  device, fw: "1.1.0", lan_ip: "192.168.1.42", lan_token: "00112233445566778899aabbccddeeff", readings: [
     { t: "reading", hub: "hub-a1b2c3", dev: "a0b1c2d3e4f5", kind: "tag", seq: 7, ts: now - 60000, vbat_mv: 3900, cal: true, lat: 23.02, lon: 72.57,
-      v: { soil_pct: [12.5, 30, null], soil_raw: [2600, 2350, 0], t_soil_c: 29.1, has_t: true } },
+      v: { soil_pct: [12.5, 30, null], soil_raw: [2600, 2350, 0], t_soil_c: 29.1, has_t: true },
+      ai: { need: "soon", water_in_h: 9.5, driest: 0, faults: 0 } },
     { t: "reading", hub: "hub-a1b2c3", dev: "a0b1c2d3e4f6", kind: "node", seq: 3, ts: null, vbat_mv: 0, cal: false,
       v: { dust_ugm3: 48, t_air_c: 33.2, rh_pct: 41, wbgt_c: 28.4, soil_pct: 22 } },
     { t: "reading", dev: "zz", kind: "tag", seq: 1, v: {} },                       // malformed: skipped
@@ -84,8 +109,11 @@ const tag = r.j.readings && r.j.readings.find(x => x.dev === "a0b1c2d3e4f5" && x
 check("owner's /field/latest has the readings in the Hub's shape", r.status === 200 && r.j.readings.length === 3 && tag && tag.v.soil_pct[0] === 12.5 && tag.cal === true && tag.ts === now - 60000, r.j.readings);
 check("a null hub time is stamped by the server and says so", r.j.readings.some(x => x.dev === "a0b1c2d3e4f6" && x.ts_src === "server"), r.j.readings);
 check("the device key is never returned by /field/latest", !JSON.stringify(r.j).includes(key1));
+check("the Hub's analysis comes back with its reading, not inside the values", r.j.readings.some(x => x.ai && x.ai.need === "soon" && !("_ai" in x.v)), r.j.readings.map(x => x.ai));
+check("the Hub's local address and LAN token come back to the owner", r.j.hubs && r.j.hubs[0].lan_ip === "192.168.1.42" && r.j.hubs[0].lan_token === "00112233445566778899aabbccddeeff" && r.j.hubs[0].fw === "1.1.0", r.j.hubs);
+sql.prepare("UPDATE field_codes SET redeemed_by = ? WHERE kit = 'kit-002'").run("other@example.com");
 r = await call("/field/latest", { headers: auth("tok-b") });
-check("another account sees none of them", r.status === 200 && r.j.readings.length === 0, r);
+check("another (activated) account sees none of them", r.status === 200 && r.j.readings.length === 0, r);
 
 // 5. Re-registering rotates the key; the old one stops working.
 r = await call("/field/devices", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3" }), headers: auth("tok-a") });
@@ -94,10 +122,12 @@ const raw2 = JSON.stringify({ ...batch, readings: [{ ...batch.readings[0], seq: 
 check("old key now refused", (await up(raw2, key1)).status === 401);
 check("new key accepted", (await up(raw2, r.j.key)).status === 201);
 
-// 6. The public sapling page: soil only, no owner.
+// 6. One sapling's soil: signed-in only, and no owner in it.
 r = await call("/field/sapling/a0b1c2d3e4f5");
-check("public sapling page gives soil and no owner", r.status === 200 && Array.isArray(r.j.soil_pct) && !JSON.stringify(r.j).includes("example.com") && !("device" in r.j), r);
-r = await call("/field/sapling/ffffffffffff");
+check("the sapling view needs sign-in", r.status === 401, r);
+r = await call("/field/sapling/a0b1c2d3e4f5", { headers: auth("tok-b") });
+check("signed in, it gives soil and no owner", r.status === 200 && Array.isArray(r.j.soil_pct) && !JSON.stringify(r.j).includes("example.com") && !("device" in r.j), r);
+r = await call("/field/sapling/ffffffffffff", { headers: auth("tok-b") });
 check("unknown sapling is 404", r.status === 404, r);
 
 console.log(fails ? fails + " FAILED" : "all passed");

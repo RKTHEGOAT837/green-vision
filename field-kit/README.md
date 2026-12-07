@@ -20,14 +20,21 @@ The shared code is in `lib/gvkit/`:
 
 ```
 Node / Tags / Pen  --ESP-NOW-->  Hub  --USB (JSON lines)-->  Green Vision desktop app (Field kit tab)
+                                  |--local Wi-Fi (port 80, LAN token)-->  the app on the same Wi-Fi or hotspot
                                   \--Wi-Fi, HMAC-signed-->  Green Vision API /field/readings --> your account
 ```
+
+Every kit feature in the app needs a signed-in Green Vision account with the kit activated on it: enter the code from the card in the box (GV-XXXX-XXXX-XXXX-XXXX) in the Field kit tab or in Your account. One code, one account.
 
 - **Pairing:** a module that has never paired broadcasts HELLO on channels 1–13. The Hub answers with its channel, and the module stores it.
 - **Wake cycle:** each wake the module sends one packet and waits for the Hub's ACK, retrying up to 3 times. If all 3 fail, it re-pairs once.
 - **Calibration:** the app queues the step on the Hub. The Hub sends it inside the ACK the next time that module reports.
 
 ## Building and flashing
+
+**From the app (no tools needed):** Field kit → **Flash firmware…** opens a full page. Pick the module, plug the board in, press the button. It writes the images in `release/` (built by `scripts/build_firmware.py`, bundled with the app) with esptool-js, after checking each file's SHA-256. The four parts are written separately, so calibration and pairing in the NVS sector survive unless you tick "Erase everything".
+
+**Rebuilding the images in `release/`:** `python scripts/build_firmware.py` (all five) or `python scripts/build_firmware.py hub`. Needs arduino-cli with the ESP32 core and the libraries below.
 
 **PlatformIO:**
 
@@ -77,6 +84,8 @@ The code builds on Arduino-ESP32 core 2.0.x and 3.x.
 
    Once the Hub joins Wi-Fi, its radio moves to the router's channel. Modules miss three ACKs, re-pair and follow it automatically, within one or two wake cycles.
 
+   On Wi-Fi the app also reads the Hub directly whenever the computer is on the same network (a phone hotspot works), with no cable and no internet. The app needs to have seen the Hub once, over USB or through your account. If your router hides devices from each other, type the Hub's address (shown on USB, or `hub-xxxxxx.local`) under Wi-Fi in the Field kit tab.
+
 ## What the numbers are, and are not
 
 - **Soil %:** a two-point wetness index (0 = dry air, 100 = water), not volumetric water content. Uncalibrated probes use typical values and are flagged.
@@ -88,9 +97,36 @@ The code builds on Arduino-ESP32 core 2.0.x and 3.x.
   - The kit has no depth sensor; read the 5 cm marks on the rod.
   - Uncalibrated pushes are sent but flagged.
 
+## On-Hub analytics (Hub firmware 1.2.0, `lib/gvkit/gv_ai`)
+
+The Hub analyses every reading itself and adds an `"ai"` block to it (USB, Wi-Fi and upload alike). Nothing is a pre-trained model: each method learns from this site's own readings as they arrive, or applies a published scale.
+
+| Output | Method |
+|---|---|
+| `air_band` | CPCB PM2.5 bands applied to the dust **estimate** |
+| `dust_unusual`, `dust_z` | this site's own baseline (exponentially weighted mean and variance), flagged above 3 standard deviations; needs about 2 h of readings first |
+| `wbgt_1h`, `heat_1h` | Holt linear exponential smoothing: heat stress forecast one hour ahead |
+| `water_in_h`, `rate_h`, `need` | least-squares line through the last hours of soil wetness: hours until a probe reaches 20 %. A jump of more than 8 points (watering, rain) starts the trend again |
+| `batt_days` | least-squares line through the battery voltage (one point an hour) |
+| `compaction`, `stone`, `layer_frac` | penetrometer: compaction class from the peak (2,000 kPa is where root growth becomes restricted), a sudden spike and drop flagged as a stone or root strike, and where in the push the force stepped up (a hard layer) |
+| `faults` | bitmask: 1 dust stuck, 2 temperature stuck, 4 soil probe unplugged, 8 soil probe stuck, 16 impossible value, 32 globe probe out of the globe, 64 battery falling fast |
+
+The light turns **amber** on an early warning: soil reaching 20 % within 12 h, heat crossing 31 °C WBGT within the hour, unusual dust, a stone strike or a sensor fault. Every third LCD screen then says which. Red still means a limit is crossed now.
+
+These are estimates from short histories. Forecasts stay empty (`null`) until there is enough data and a clear trend.
+
 ## Hub USB protocol
 
 115200 baud, one JSON object per line. The full message list is at the top of `src/hub/main.cpp`.
+
+## Hub local-network API (firmware 1.1.0)
+
+On Wi-Fi only. CORS is open; the readings need the Hub's LAN token in an `X-GV-Token` header.
+
+- `GET /api/hello` → `{"hub","fw","ip"}` (no token).
+- `GET /api/readings?since=<id>` → `{"hub","next":id,"readings":[{"id":n,"r":{...the USB reading line...}}]}`. The newest 80 readings are kept in RAM; ids restart at 1 when the Hub restarts.
+
+The token is 32 hex characters, made on first boot and kept in flash. The app gets it from the USB `hello` line, or from your account (the Hub includes it in its signed uploads). "Clear the Hub's Wi-Fi and key" makes a new one, which locks out anyone who had the old one.
 
 ## Security notes
 
@@ -99,3 +135,5 @@ The code builds on Arduino-ESP32 core 2.0.x and 3.x.
 - **TLS:** the Hub does not pin the TLS certificate. Readings are not secret, and the signature already stops forgery.
 - **Revoking a Hub:** press "Register this Hub" again with any Hub of the same id, or have the API owner delete its `field_devices` row. Re-registering issues a new key, and the old key stops working at once. A Hub refused with 401 stops uploading until it is given a new key, and keeps working over USB.
 - **Key storage:** the server stores the key as issued, because checking an HMAC needs it. A hash would not work.
+- **Local network:** the Hub's port 80 is plain HTTP on your own network. Anyone on that network who has the LAN token can read recent readings; without it they see only the Hub's id and firmware version. The token is not encrypted in transit on the LAN.
+- **Activation codes:** only a SHA-256 of each code is stored on the server. A code is 16 characters from a 31-sign alphabet (79 bits), so it cannot be guessed.

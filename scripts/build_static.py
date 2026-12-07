@@ -266,6 +266,23 @@ def build(config: str, out_dir: Path, slug: str | None = None,
                 shutil.copy2(f, brand_dst / f.name)
         log.info("  brand: %d files", len(list(brand_dst.iterdir())))
 
+    # The field kit's Flash firmware page (desktop only: kit features need a
+    # signed-in account, and sign-in exists only in the app). esptool-js is
+    # loaded on demand from esptool.js, the images from firmware/ via the
+    # desktop bridge.
+    if keep_local_osm:
+        fw_src = ROOT / "field-kit" / "release"
+        if (fw_src / "manifest.json").is_file():
+            shutil.copytree(fw_src, out_dir / "firmware", dirs_exist_ok=True)
+            log.info("  field kit: firmware for %d modules",
+                     len(json.loads((fw_src / "manifest.json").read_text(encoding="utf-8"))["modules"]))
+        else:
+            log.warning("field-kit/release missing - the Flash firmware page will say so. "
+                        "Run scripts/build_firmware.py")
+        for name in ("esptool.js", "esptool.LICENSE.txt"):
+            if (ROOT / "vendor" / name).is_file():
+                shutil.copy2(ROOT / "vendor" / name, out_dir / name)
+
     web = ROOT / "web" / "gv-engine.js"
     if web.is_file():
         shutil.copy2(web, out_dir / "gv-engine.js")

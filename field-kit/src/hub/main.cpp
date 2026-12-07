@@ -15,11 +15,22 @@
 //  4. If the app gave it Wi-Fi details and a device key, upload readings in
 //     signed batches to the Green Vision API, buffering in flash while
 //     offline. Uploads run on their own task so they never delay an ACK.
+//  5. On-Hub analytics (lib/gvkit/gv_ai): every reading gets an "ai" block -
+//     air band, unusual-dust check against this site's own baseline, WBGT an
+//     hour ahead, hours until each soil probe reaches 20 %, battery days left,
+//     stone/hard-layer detection on penetrometer pushes, and sensor-fault
+//     flags. The light turns amber and the LCD says why on an early warning.
+//  6. On Wi-Fi, serve its recent readings on the local network (port 80,
+//     mDNS name hub-xxxxxx.local) so the app on the same Wi-Fi or hotspot
+//     updates without a cable or the internet. Reading them needs the Hub's
+//     LAN token: the app gets it over USB, or from the API (the Hub sends it
+//     inside its signed uploads and only the owner's account sees it).
 //
 // USB protocol (one JSON object per line). Hub -> app:
-//   {"t":"hello","fw":..,"hub":..,"wifi":..,"key":bool,"time":bool,"queued":n,"loc":[lat,lon]|null}
+//   {"t":"hello","fw":..,"hub":..,"wifi":..,"ip":"a.b.c.d"|null,"lan_token":..,"key":bool,"time":bool,
+//    "queued":n,"loc":[lat,lon]|null}
 //   {"t":"reading","hub":..,"dev":"aabbccddeeff","kind":"node"|"tag"|"pen","seq":n,"ts":ms|null,
-//    "vbat_mv":n,"cal":bool,"v":{...}}
+//    "vbat_mv":n,"cal":bool,"v":{...},"ai":{...}}     (ai: see gv_ai.h; computed on the Hub)
 //   {"t":"devices","list":[{"dev","kind","age_s","vbat_mv","pending"}]}
 //   {"t":"ack","cmd":..,"ok":bool,"msg":..}
 // App -> Hub:
@@ -28,7 +39,11 @@
 //   {"cmd":"wifi","ssid":..,"pass":..}            (empty ssid = Wi-Fi off)
 //   {"cmd":"key","device":..,"key":..,"url":..}   (from the app's device registration)
 //   {"cmd":"calib","dev":..,"what":"soil_dry|soil_wet|dust_zero|pen_tare|pen_scale|reset","probe":n,"grams":g}
-//   {"cmd":"forget"}                              (clear Wi-Fi, key, queue)
+//   {"cmd":"forget"}                              (clear Wi-Fi, key, queue, new LAN token)
+//
+// Local network (Wi-Fi only), CORS open, token in the X-GV-Token header:
+//   GET /api/hello                -> {"hub","fw","ip"}                   (no token needed)
+//   GET /api/readings?since=<id>  -> {"hub","next":id,"readings":[{"id",...reading}]}   (token)
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
@@ -40,16 +55,21 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <ArduinoJson.h>
+#include <WebServer.h>
+#include <ESPmDNS.h>
 #include <mbedtls/md.h>
 #include <time.h>
 #include "gv_packet.h"
+#include "gv_ai.h"
+#include <esp_timer.h>
 
-static const char* FW = "1.0.0";
+static const char* FW = "1.2.0";   // 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 static const int MAX_DEV = 16;
 static const size_t QUEUE_MAX_BYTES = 600 * 1024;   // ~2,000 readings
 static const uint32_t UPLOAD_EVERY_MS = 60000;
 static const int UPLOAD_BATCH = 40;
+static const int RECENT_MAX = 80;           // readings kept in RAM for the local-network reader
 
 // Alert thresholds (same numbers the app uses; see GV.field in index.html).
 static const float ALERT_PM = 60.0f;      // ug/m3, CPCB "moderate" band starts at 61 for PM2.5
@@ -72,14 +92,28 @@ struct Dev {
   uint8_t pending_cmd = gv::C_NONE, pending_probe = 0;
   float pending_arg = 0;
   float a = NAN, b = NAN, c = NAN;   // values for the LCD and alerts (kind-specific)
+  // What the on-Hub analytics concluded at the last reading, for the light and LCD.
+  uint8_t need = 0;                  // tags: 0 ok, 1 water soon, 2 water now
+  float waterIn = NAN;               // hours
+  bool heatRising = false, dustOdd = false, stone = false;
+  float wbgt1h = NAN;
+  uint16_t faults = 0;
 };
+// Analytics state per device slot, allocated on first use (about 1 KB each).
+gvai::NodeState* aiNode[MAX_DEV] = {};
+gvai::TagState* aiTag[MAX_DEV] = {};
 Dev devs[MAX_DEV];
 
 // Packets arrive in the Wi-Fi task; they are copied here and handled in loop().
 struct Rx { uint8_t mac[6]; uint8_t len; uint8_t data[250]; };
 QueueHandle_t rxq;
 
-String hubId, wifiSsid, wifiPass, devKey, devName, apiUrl;
+String hubId, wifiSsid, wifiPass, devKey, devName, apiUrl, lanToken;
+WebServer web(80);
+bool webUp = false;
+static String newToken();
+// The newest readings, for GET /api/readings. Only loop() touches these.
+String recent[RECENT_MAX]; uint32_t recentId[RECENT_MAX]; uint32_t nextId = 1; int recentHead = 0;
 double locLat = NAN, locLon = NAN;
 int64_t epochOffsetMs = 0;   // epoch_ms = millis() + offset, once known
 bool timeKnown = false;
@@ -98,6 +132,7 @@ static void setf(JsonObject o, const char* k, float v) {
   if (isnan(v)) o[k] = nullptr; else o[k] = serialized(String(v, 2));
 }
 static void rgb(bool r, bool g, bool b) { digitalWrite(PIN_R, r); digitalWrite(PIN_G, g); digitalWrite(PIN_B, b); }
+static float hoursNow() { return (float)(esp_timer_get_time() / 3.6e9); }   // 64-bit uptime: no 49-day wrap
 static int64_t nowMs() { return timeKnown ? (int64_t)millis() + epochOffsetMs : -1; }
 
 static void sendLine(JsonDocument& d) { serializeJson(d, Serial); Serial.write('\n'); }
@@ -187,6 +222,9 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     d->pending_cmd = gv::C_NONE;
   }
   if (dup) return;   // the node did not hear our first ACK and sent again
+  if (d->kind != h.kind) {           // slot reused by another kind of device: forget what was learned
+    int k = d - devs; delete aiNode[k]; delete aiTag[k]; aiNode[k] = nullptr; aiTag[k] = nullptr;
+  }
 
   d->kind = h.kind; d->flags = h.flags; d->last_seq = h.seq; d->last_ms = millis(); d->vbat = h.vbat_mv;
 
@@ -206,6 +244,18 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     setf(v, "t_globe_c", p.t_globe_c); setf(v, "wbgt_c", p.wbgt_c); setf(v, "soil_pct", p.soil_pct);
     v["soil_raw"] = p.soil_raw;
     d->a = p.dust_ugm3; d->b = p.wbgt_c; d->c = p.soil_pct;
+    int k = d - devs;
+    if (!aiNode[k]) aiNode[k] = new gvai::NodeState();
+    gvai::NodeOut o = gvai::node(*aiNode[k], hoursNow(), p.dust_ugm3, p.t_air_c, p.rh_pct, p.t_globe_c,
+                                 p.wbgt_c, p.soil_pct, h.vbat_mv);
+    JsonObject ai = doc["ai"].to<JsonObject>();
+    ai["air_band"] = o.air_band;
+    setf(ai, "dust_z", o.dust_z); ai["dust_unusual"] = o.dust_unusual;
+    setf(ai, "wbgt_1h", o.wbgt_1h); ai["heat_now"] = o.heat_now; ai["heat_1h"] = o.heat_1h;
+    setf(ai, "soil_rate_h", o.soil_rate_h); setf(ai, "water_in_h", o.water_in_h);
+    setf(ai, "batt_days", o.batt_days); ai["faults"] = o.faults;
+    d->wbgt1h = o.wbgt_1h; d->dustOdd = o.dust_unusual; d->faults = o.faults;
+    d->heatRising = !isnan(o.wbgt_1h) && o.wbgt_1h >= ALERT_WBGT && p.wbgt_c < ALERT_WBGT;
   } else if (h.kind == gv::K_TAG) {
     gv::TagPayload p; memcpy(&p, pl, sizeof p);
     JsonArray sp = v["soil_pct"].to<JsonArray>(), sr = v["soil_raw"].to<JsonArray>();
@@ -218,15 +268,31 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     setf(v, "t_soil_c", p.t_soil_c);
     v["has_t"] = (h.flags & gv::F_HAS_DS18B20) != 0;
     d->a = mn; d->b = p.t_soil_c;
+    int k = d - devs;
+    if (!aiTag[k]) aiTag[k] = new gvai::TagState();
+    gvai::TagOut o = gvai::tag(*aiTag[k], hoursNow(), p.soil_pct, p.soil_raw, p.t_soil_c, h.vbat_mv);
+    JsonObject ai = doc["ai"].to<JsonObject>();
+    JsonArray rr = ai["rate_h"].to<JsonArray>();
+    for (int i = 0; i < 3; i++) { if (isnan(o.rate_h[i])) rr.add(nullptr); else rr.add(serialized(String(o.rate_h[i], 2))); }
+    setf(ai, "water_in_h", o.water_in_h); ai["driest"] = o.driest; ai["need"] = o.need;
+    setf(ai, "batt_days", o.batt_days); ai["faults"] = o.faults;
+    d->need = !strcmp(o.need, "now") ? 2 : !strcmp(o.need, "soon") ? 1 : 0;
+    d->waterIn = o.water_in_h; d->faults = o.faults;
   } else if (h.kind == gv::K_PEN) {
     gv::PenPayload p; memcpy(&p, pl, sizeof p);
     v["dt_ms"] = p.dt_ms; v["n"] = p.n; setf(v, "peak_ci_kpa", p.peak_ci_kpa);
     JsonArray fa = v["force_n"].to<JsonArray>();
     for (int i = 0; i < p.n && i < gv::PEN_MAX; i++) fa.add(serialized(String(p.force_dn[i] / 10.0f, 1)));
     d->a = p.peak_ci_kpa;
+    gvai::PenOut o = gvai::pen(p.force_dn, p.n < gv::PEN_MAX ? p.n : gv::PEN_MAX, p.peak_ci_kpa);
+    JsonObject ai = doc["ai"].to<JsonObject>();
+    ai["compaction"] = o.compaction; ai["stone"] = o.stone; setf(ai, "layer_frac", o.layer_frac); ai["valid"] = o.valid;
+    d->stone = o.stone;
   }
   sendLine(doc);
   queueAppend(doc);
+  String js; serializeJson(doc, js);
+  recent[recentHead] = js; recentId[recentHead] = nextId++; recentHead = (recentHead + 1) % RECENT_MAX;
 }
 
 static void handlePacket(const Rx& r) {
@@ -251,6 +317,8 @@ static void sendHello() {
   d["t"] = "hello"; d["fw"] = FW; d["hub"] = hubId;
   d["wifi"] = !wifiSsid.length() ? "off" : (WiFi.status() == WL_CONNECTED ? "ok" : "connecting");
   d["channel"] = channel; d["key"] = devKey.length() > 0; d["time"] = timeKnown;
+  if (WiFi.status() == WL_CONNECTED) d["ip"] = WiFi.localIP().toString(); else d["ip"] = nullptr;
+  d["lan_token"] = lanToken;
   d["queued"] = queueCount();
   if (isnan(locLat)) d["loc"] = nullptr; else { JsonArray l = d["loc"].to<JsonArray>(); l.add(locLat); l.add(locLon); }
   sendLine(d);
@@ -319,7 +387,9 @@ static void handleCommand(const String& line) {
   else if (c == "forget") {
     prefs.clear(); wifiSsid = wifiPass = devKey = devName = apiUrl = ""; locLat = locLon = NAN;
     xSemaphoreTake(fsLock, portMAX_DELAY); LittleFS.remove("/q.ndjson"); xSemaphoreGive(fsLock);
-    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and queue cleared");
+    lanToken = newToken(); prefs.putString("ltok", lanToken);   // anyone who had the old token loses access
+    for (auto& x : recent) x = "";
+    startWifi(); ackApp("forget", true, "Wi-Fi, key, location and queue cleared; new LAN token");
   }
   else ackApp(c.c_str(), false, "unknown command");
 }
@@ -361,7 +431,10 @@ static void uploadTask(void*) {
     xSemaphoreGive(fsLock);
     if (!n) continue;
 
-    String body = "{\"device\":\"" + devName + "\",\"fw\":\"" + FW + "\",\"readings\":[";
+    // lan_ip / lan_token ride inside the signed body, so the owner's app can
+    // find and read this Hub directly on the same network.
+    String body = "{\"device\":\"" + devName + "\",\"fw\":\"" + FW + "\",\"lan_ip\":\"" +
+                  WiFi.localIP().toString() + "\",\"lan_token\":\"" + lanToken + "\",\"readings\":[";
     for (int i = 0; i < n; i++) { if (i) body += ','; body += lines[i]; }
     body += "]}";
 
@@ -394,27 +467,102 @@ static void uploadTask(void*) {
   }
 }
 
+// ---------------------------------------------------------------- local network
+static String newToken() {
+  char t[33];
+  for (int i = 0; i < 16; i++) snprintf(t + 2 * i, 3, "%02x", (unsigned)(esp_random() & 0xff));
+  return String(t);
+}
+static void cors() {
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Access-Control-Allow-Headers", "X-GV-Token");
+  web.sendHeader("Access-Control-Allow-Private-Network", "true");
+  web.sendHeader("Cache-Control", "no-store");
+}
+static void webHello() {
+  cors();
+  String b = "{\"hub\":\"" + hubId + "\",\"fw\":\"" + FW + "\",\"ip\":\"" + WiFi.localIP().toString() + "\"}";
+  web.send(200, "application/json", b);
+}
+static void webReadings() {
+  cors();
+  // Constant-time compare: the token is the only thing between the LAN and the readings.
+  String t = web.header("X-GV-Token");
+  bool ok = t.length() == lanToken.length() && lanToken.length() == 32;
+  uint8_t diff = 0;
+  for (size_t i = 0; ok && i < 32; i++) diff |= (uint8_t)(t[i] ^ lanToken[i]);
+  if (!ok || diff) { web.send(401, "application/json", "{\"error\":\"token\"}"); return; }
+  uint32_t since = web.hasArg("since") ? strtoul(web.arg("since").c_str(), nullptr, 10) : 0;
+  String b = "{\"hub\":\"" + hubId + "\",\"next\":" + String(nextId) + ",\"readings\":[";
+  bool first = true;
+  for (int k = 0; k < RECENT_MAX; k++) {            // oldest first
+    int i = (recentHead + k) % RECENT_MAX;
+    if (!recent[i].length() || recentId[i] <= since) continue;
+    if (!first) b += ',';
+    first = false;
+    b += "{\"id\":" + String(recentId[i]) + ",\"r\":" + recent[i] + "}";
+  }
+  b += "]}";
+  web.send(200, "application/json", b);
+}
+static void webStart() {
+  if (webUp) return;
+  static const char* hdrs[] = {"X-GV-Token"};
+  web.collectHeaders(hdrs, 1);
+  web.on("/api/hello", HTTP_GET, webHello);
+  web.on("/api/readings", HTTP_GET, webReadings);
+  web.on("/api/readings", HTTP_OPTIONS, [] { cors(); web.send(204); });
+  web.on("/api/hello", HTTP_OPTIONS, [] { cors(); web.send(204); });
+  web.onNotFound([] { cors(); web.send(404, "application/json", "{\"error\":\"not found\"}"); });
+  web.begin();
+  webUp = true;
+}
+
 // ---------------------------------------------------------------- display
 static uint32_t lcdNext = 0; static int lcdIdx = 0;
 static void updateDisplay() {
   uint32_t now = millis();
-  bool alert = false, stale = false; int count = 0;
+  bool alert = false, stale = false, warn = false; int count = 0;
+  bool waterSoon = false, heatSoon = false; uint16_t faults = 0; bool stone = false, dustOdd = false;
   for (auto& d : devs) if (d.used) {
     count++;
+    if (d.need == 1) waterSoon = true;
+    if (d.heatRising) heatSoon = true;
+    if (d.dustOdd) dustOdd = true;
+    if (d.stone && now - d.last_ms < 600000UL) stone = true;
+    faults |= d.faults;
     uint32_t expect = d.kind == gv::K_NODE ? 300000UL : d.kind == gv::K_TAG ? 900000UL : 0;
     if (expect && now - d.last_ms > expect * 2 + 60000) stale = true;
     if (d.kind == gv::K_NODE && ((!isnan(d.a) && d.a > ALERT_PM) || (!isnan(d.b) && d.b > ALERT_WBGT))) alert = true;
     if ((d.kind == gv::K_NODE && !isnan(d.c) && d.c < ALERT_SOIL) || (d.kind == gv::K_TAG && !isnan(d.a) && d.a < ALERT_SOIL)) alert = true;
     if (d.vbat && d.vbat < ALERT_VBAT) alert = true;
   }
-  if (alert) rgb(1, 0, 0); else if (stale) rgb(1, 1, 0); else if (count) rgb(0, 1, 0); else rgb(0, 0, 1);
+  // Amber is also the early warning: the analytics see trouble coming before a limit is crossed.
+  warn = waterSoon || heatSoon || dustOdd || stone || faults;
+  if (alert) rgb(1, 0, 0); else if (stale || warn) rgb(1, 1, 0); else if (count) rgb(0, 1, 0); else rgb(0, 0, 1);
   static uint32_t buzzLast = 0;
   if (alert && now - buzzLast > 600000UL) { buzzLast = now; for (int i = 0; i < 3; i++) { digitalWrite(PIN_BUZ, 1); delay(120); digitalWrite(PIN_BUZ, 0); delay(120); } }
 
   if (now < lcdNext) return;
   lcdNext = now + 3000;
   char l1[17], l2[17];
-  if (!count) {
+  // Every third screen is what the analytics say, when they say anything.
+  static uint8_t turn = 0;
+  bool insight = count && (warn || heatSoon) && (++turn % 3 == 0);
+  if (insight) {
+    if (waterSoon && heatSoon) { snprintf(l1, sizeof l1, "WATER SAPLINGS"); snprintf(l2, sizeof l2, "before the heat"); }
+    else if (waterSoon) {
+      float h = NAN; for (auto& x : devs) if (x.used && x.need == 1 && (isnan(h) || x.waterIn < h)) h = x.waterIn;
+      snprintf(l1, sizeof l1, "SAPLING DRYING"); snprintf(l2, sizeof l2, "water in ~%.0f h", isnan(h) ? 0.0f : h);
+    }
+    else if (heatSoon) {
+      float w = NAN; for (auto& x : devs) if (x.used && x.heatRising) w = x.wbgt1h;
+      snprintf(l1, sizeof l1, "HEAT RISING"); snprintf(l2, sizeof l2, "WBGT %.0f in 1 h", isnan(w) ? 0.0f : w);
+    }
+    else if (dustOdd) { snprintf(l1, sizeof l1, "DUST UNUSUAL"); snprintf(l2, sizeof l2, "for this site"); }
+    else if (stone) { snprintf(l1, sizeof l1, "PEN HIT A STONE"); snprintf(l2, sizeof l2, "push again nearby"); }
+    else { snprintf(l1, sizeof l1, "CHECK A SENSOR"); snprintf(l2, sizeof l2, "see app: code %u", (unsigned)faults); }
+  } else if (!count) {
     snprintf(l1, sizeof l1, "GREEN VISION HUB");
     snprintf(l2, sizeof l2, "Waiting: %s", WiFi.status() == WL_CONNECTED ? "WiFi" : "radio");
   } else {
@@ -456,6 +604,8 @@ void setup() {
   wifiSsid = prefs.getString("ssid", ""); wifiPass = prefs.getString("pass", "");
   devName = prefs.getString("dname", ""); devKey = prefs.getString("dkey", ""); apiUrl = prefs.getString("url", "");
   locLat = prefs.getDouble("lat", NAN); locLon = prefs.getDouble("lon", NAN);
+  lanToken = prefs.getString("ltok", "");
+  if (lanToken.length() != 32) { lanToken = newToken(); prefs.putString("ltok", lanToken); }
 
   uint8_t m[6]; WiFi.mode(WIFI_STA); WiFi.macAddress(m);
   char id[16]; snprintf(id, sizeof id, "hub-%02x%02x%02x", m[3], m[4], m[5]); hubId = id;
@@ -479,7 +629,17 @@ void loop() {
   // ESP-NOW there so PAIR replies carry the right channel.
   static wl_status_t lastWs = WL_IDLE_STATUS;
   wl_status_t ws = WiFi.status();
-  if (ws != lastWs) { lastWs = ws; if (ws == WL_CONNECTED) { channel = WiFi.channel(); startEspNow(); } sendHello(); }
+  if (ws != lastWs) {
+    lastWs = ws;
+    if (ws == WL_CONNECTED) {
+      channel = WiFi.channel(); startEspNow();
+      webStart();
+      MDNS.end();
+      if (MDNS.begin(hubId.c_str())) MDNS.addService("http", "tcp", 80);
+    }
+    sendHello();
+  }
+  if (webUp) web.handleClient();
 
   updateDisplay();
   delay(5);

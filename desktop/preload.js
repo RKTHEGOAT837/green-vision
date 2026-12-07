@@ -78,6 +78,10 @@ contextBridge.exposeInMainWorld("__GV_DESKTOP__", {
      only ever offer the city the connection comes from. */
   locate: () => ipcRenderer.invoke("gv:locate"),
 
+  /* The field kit's firmware images, bundled with the app, for the Flash
+     firmware page (main.js only serves the five modules' known files). */
+  firmware: name => ipcRenderer.invoke("gv:firmware", name),
+
   /* Close the app from inside the page. Used by the managed edition's
      sign-in gate, which covers the whole window: an overlay with no way out
      except the title bar is what people force-quit and then distrust. */

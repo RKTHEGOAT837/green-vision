@@ -1104,7 +1104,7 @@ class Engine:
 
     def match_species(self, lat=None, lon=None, aqi=None, canopy_pct=None,
                       rain_mm_yr=None, goal="park", limit=5,
-                      area_m2=None, lang="en") -> dict[str, Any]:
+                      area_m2=None, lang="en", measured=None) -> dict[str, Any]:
         """Rank the KB for one location. Deterministic and explainable - every
         point of every score is attributable to a measured input."""
         prof = None
@@ -1127,7 +1127,12 @@ class Engine:
         small = area_m2 is not None and area_m2 < 20000
         tiny = area_m2 is not None and area_m2 < 5000
 
-        compatible = [sp for sp in SPECIES_KB if species_soil_ok(sp, prof)]
+        # Soil wetness the field kit measured near here joins the SoilGrids
+        # profile for the filter (pH and texture still come from SoilGrids).
+        meas = _measured_soil(measured)
+        soil_for_filter = ({**(prof.as_dict() if prof is not None else {}), **meas}
+                           if meas else prof)
+        compatible = [sp for sp in SPECIES_KB if species_soil_ok(sp, soil_for_filter)]
         soil_filtered = len(compatible) < len(SPECIES_KB)
         use_compatible = len(compatible) >= 6
         pool = compatible if use_compatible else SPECIES_KB
@@ -1205,6 +1210,8 @@ class Engine:
                         + (" (%s)" % prof.texture_class if prof.texture_class else ""))
         if area_m2 is not None:
             cond.append(i18n.t("match.cond_plot", lang, ha="%.2f" % (area_m2 / 10000.0)))
+        if meas and "measured_soil_pct" in meas:
+            cond.append("soil wetness %.0f%% measured on site" % meas["measured_soil_pct"])
         headline = (i18n.t("match.headline", lang, conditions=", ".join(cond))
                     if cond else i18n.t("match.headline_none", lang))
 
@@ -1216,7 +1223,9 @@ class Engine:
         caveats.append(i18n.t("match.caveat_always", lang))
         return {"species": species, "headline": headline,
                 "caveats": " ".join(caveats),
-                "soil": prof.as_dict() if prof is not None else None}
+                "soil": prof.as_dict() if prof is not None else None,
+                "soil_source": (meas["measured_source"] if meas and "measured_soil_pct" in meas
+                                else ("SoilGrids" if prof is not None else None))}
 
     # -- layout planning ---------------------------------------------------
 
@@ -1767,7 +1776,7 @@ def make_handler(registry: CityRegistry):
                     lat=b.get("lat"), lon=b.get("lon"), aqi=b.get("aqi"),
                     canopy_pct=b.get("canopy_pct"), rain_mm_yr=b.get("rain_mm_yr"),
                     goal=str(b.get("goal") or "park"), limit=int(b.get("limit") or 5),
-                    lang=i18n.normalise(b.get("lang")),
+                    lang=i18n.normalise(b.get("lang")), measured=b.get("measured"),
                 ),
                 "/api/ai/write": ai_tools.write,
                 "/api/ai/transcribe": ai_tools.transcribe,

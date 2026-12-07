@@ -4596,6 +4596,33 @@ window.addEventListener("DOMContentLoaded",()=>{
 .gvf-b.gvf-warn{background:#c08a2b}.gvf-b.gvf-sim{background:#e5484d}
 .gvf-cal{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0;font-size:12px}
 .gvf-cal b{flex-basis:100%}
+.gvf-lock{border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--bg2)}
+.gvf-lock h3{margin:0 0 6px}
+.gvf-code{font-family:ui-monospace,Consolas,monospace;letter-spacing:.06em;text-transform:uppercase;width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font-size:14px;margin:6px 0}
+.gvf-msg{font-size:12px;margin:6px 0 0;line-height:1.45}.gvf-msg.bad{color:#e5484d}.gvf-msg.good{color:var(--brand)}
+.gvf-seg{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.gvf-seg button{font-size:12px;padding:5px 10px;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.gvf-seg button.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.gvf-lbl{background:transparent!important;border:0!important;box-shadow:none!important;color:#fff!important;font:800 10.5px/1 system-ui,sans-serif!important;text-shadow:0 1px 2px rgba(0,0,0,.55);padding:0!important}
+.gvf-lbl:before{display:none!important}
+.gvf-legend{background:var(--bg,#fff);color:var(--ink,#111);border:1px solid var(--line,#ddd);border-radius:10px;padding:8px 10px;font:12px/1.4 system-ui,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.15);max-width:230px}
+.gvf-legend b{display:block;margin-bottom:4px}.gvf-legend i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.gvf-legend small{display:block;color:var(--ink-soft,#666);margin-top:4px}
+/* Clear of the dock, like the Green and Priority legends (offset by --gv-il). */
+.leaflet-bottom.leaflet-left .gvf-legend{margin-left:calc(14px + var(--gv-il,0px));margin-bottom:82px}
+.gvf-area .gv-crow em{white-space:nowrap}
+.gvf-flash{position:fixed;inset:0;z-index:100000;background:var(--bg,#fff);color:var(--ink,#111);overflow:auto;font-size:13.5px}
+.gvf-flash .gvf-fin{max-width:860px;margin:0 auto;padding:22px 22px 60px}
+.gvf-flash header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.gvf-flash h2{margin:0;font-size:21px}
+.gvf-mods{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin:14px 0}
+.gvf-mod{border:1.5px solid var(--line);border-radius:12px;padding:11px 12px;cursor:pointer;background:var(--bg2)}
+.gvf-mod.on{border-color:var(--brand);box-shadow:0 0 0 2px color-mix(in srgb,var(--brand) 25%,transparent)}
+.gvf-mod b{display:block;font-size:13.5px}.gvf-mod span{display:block;font-size:11.5px;color:var(--ink-soft);margin-top:3px}
+.gvf-steps{margin:8px 0 12px 18px;padding:0;line-height:1.6}
+.gvf-bar{height:10px;border-radius:99px;background:var(--line);overflow:hidden;margin:12px 0 6px}
+.gvf-bar i{display:block;height:100%;width:0;background:var(--brand);transition:width .2s}
+.gvf-log{background:#0d1512;color:#cde9dc;border-radius:10px;padding:10px 12px;font:11.5px/1.5 ui-monospace,Consolas,monospace;max-height:260px;overflow:auto;white-space:pre-wrap;margin-top:10px}
 .gv-tabs button{
   flex:1 0 auto; border:0; background:transparent; border-radius:11px;
   padding:8px 10px; display:flex; flex-direction:column; align-items:center; gap:3px;
@@ -8466,6 +8493,9 @@ async function gvuProfile() {
       </div>
       <div class="gv-queue" id="gvQueueBadge"></div>
 
+      <h5 class="gv-h5">Green Vision field kit</h5>
+      <div id="gvpKit"></div>
+
       <h5 class="gv-h5">Everything you have entered</h5>
       <div class="gv-pfall">${gvuProfileReadout(p, u)}</div>
       <p class="gv-fine">Answers you gave the setup questions. Change any of them with
@@ -8502,6 +8532,7 @@ async function gvuProfile() {
     </div>`);
 
   gvuRenderQueueBadge();
+  try { GV.field.accountBlock(document.getElementById("gvpKit")); GV.field.checkKit(true); } catch (e) {}
 
   /* The picture commits on choosing it, not on Save: a file dialog is already
      a deliberate act, and leaving it uncommitted means a reader who closes the
@@ -10028,8 +10059,12 @@ function aoiRankKey(goal) {
 }
 
 async function engineSpeciesRanking(ctx, goal) {
-  const key = aoiRankKey(goal);
-  if (!key) return null;
+  // Soil the field kit measured here (signed-in, activated, real readings only).
+  const measured = (window.GV && GV.field && GV.field.measuredAt)
+    ? (GV.field.measuredAt(GV.aoi ? GV.aoi.lat : 0, GV.aoi ? GV.aoi.lon : 0) || undefined) : undefined;
+  const key0 = aoiRankKey(goal);
+  if (!key0) return null;
+  const key = key0 + (measured && measured.soil_pct != null ? "/m" + Math.round(measured.soil_pct / 5) : "");
   if (GV._spRank.key === key) return GV._spRank.order;
   const wa = ctx && ctx.wa ? ctx.wa : null;
   const body = {
@@ -10039,7 +10074,8 @@ async function engineSpeciesRanking(ctx, goal) {
     rain_mm_yr: wa && wa.climate ? wa.climate.rain_mm_yr : null,
     goal, limit: 40,
     area_m2: GV.design && GV.design.plot ? GV.design.plot.area_m2 : null,
-    lang: (window.GVL && GVL.lang) || "en"
+    lang: (window.GVL && GVL.lang) || "en",
+    measured
   };
   const j = await getJSON(gvEngineUrl("/api/species"), {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -11173,6 +11209,23 @@ function computeCost(d, ctx) {
             : ""), true);
     add("Planting", "Staking and tying", nTrees, "no.", PLANT_OPS.stake, null, true);
     add("Planting", "Planting labour", nTrees, "no.", PLANT_OPS.plant_labour, null, true);
+    /* Compaction the field kit's penetrometer measured under this design.
+       Above about 2,000 kPa (300 psi) root growth is restricted (USDA NRCS
+       soil quality guidance), so pits are dug wider and the subsoil
+       loosened. The +50% on the pit rate is a planning allowance, not a
+       quoted rate, and the note says so. */
+    try {
+      const rg = d.plot && Array.isArray(d.plot.ring) && d.plot.ring.length ? d.plot.ring : null;
+      const at = rg ? [rg.reduce((a, q) => a + q[0], 0) / rg.length, rg.reduce((a, q) => a + q[1], 0) / rg.length]
+                    : GV.aoi ? [GV.aoi.lat, GV.aoi.lon] : null;
+      const cmp = at && GV.field && GV.field.compactionAt ? GV.field.compactionAt(at[0], at[1]) : null;
+      if (cmp && cmp.kpa >= 2000) {
+        add("Planting", "Larger pits for compacted soil (measured)", nTrees, "no.", PLANT_OPS.pit * 0.5,
+          "Field kit penetrometer: median peak cone index " + Math.round(cmp.kpa).toLocaleString("en-IN") + " kPa over " + cmp.n +
+          " push" + (cmp.n > 1 ? "es" : "") + " (" + cmp.source + "). Above about 2,000 kPa roots are restricted (USDA NRCS), " +
+          "so pits are dug wider and the subsoil loosened. The 50% extra on the pit rate is a planning allowance, not a quoted rate.", true);
+      }
+    } catch (e) {}
   }
 
   /* --- everything else you drew or placed ----------------------------- */
@@ -13632,6 +13685,9 @@ function renderAuthBtn() {
     b.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="8.5" r="3.6"/><path d="M5.5 20a6.5 6.5 0 0113 0"/></svg><em>Sign in</em>`;
     b.title = "Sign in";
   }
+  // Every route into and out of a signed-in state paints this button, so the
+  // field kit (which is per account) re-checks here.
+  try { if (window.GV && GV.field && GV.field.onAuth) GV.field.onAuth(); } catch (e) {}
 }
 
 let _dockLock = false;
@@ -13966,10 +14022,13 @@ const GV_RELEASES = {
   "1.6.3": {
     headline: "Connect the Green Vision field kit and see what was measured on site.",
     items: [
-      ["Field kit tab", "Plug the field kit's Hub in with a USB cable and press Connect. Every sensor shows its latest readings, battery and last report time, plus which sensor measured each figure and whether it is calibrated."],
+      ["Activate your kit", "Kit features are linked to your Green Vision account. Sign in, then enter the code from the card in the kit's box, in the Field kit tab or in Your account. A code works for one account only."],
+      ["Field kit tab", "Plug the kit's Hub in with a USB cable and press Connect. Every sensor shows its latest readings, battery and last report time, plus which sensor measured each figure and whether it is calibrated."],
+      ["Live over Wi-Fi", "Put the Hub on your Wi-Fi or a phone hotspot and the app updates by itself whenever this computer is on the same network, with no cable. Readings the Hub uploads to your account arrive too, every minute."],
+      ["On the map and in the Area panel", "Colour the map by soil wetness, dust, heat stress or soil compaction, with a legend. The Area panel lists the kit's latest values and their 24-hour range."],
       ["Measured on site", "When kit readings are within 500 m of a point you click and less than a day old, its report shows them under \"Measured on site\", beside the estimates from satellites and weather services."],
-      ["Species check uses your soil", "Soil wetness measured by the kit feeds the species check. On near-dry ground only low-water species are offered, and the report says the soil figure came from the kit."],
-      ["Setup and calibration", "Calibrate soil probes, the dust sensor and the penetrometer from the app. The Hub can also upload readings over Wi-Fi to your account."],
+      ["Your soil in the design", "Measured soil wetness feeds the species ranking and the species check. When the penetrometer finds compacted ground under a design, the cost adds larger planting pits and says why."],
+      ["Flash firmware", "A full page that writes the latest kit firmware to any module over USB, for all five boards, without the Arduino tools. Calibration and pairing are kept."],
       ["Try it without hardware", "\"Add demo data\" shows how the tab works. Demo readings are marked SIMULATED and are never uploaded or used as measurements."],
       ["AI works wherever it is installed", "The AI features, including the site photo check, no longer fail when Green Vision is installed in a deeply nested folder or under a long user name."],
       ["The first photo check waits for the model", "The first site photo after opening the app no longer gives up while the photo model loads."]
@@ -14315,6 +14374,8 @@ function renderArea(ctx) {
     <p class="gv-fine">OpenStreetMap is community-mapped and thinner in Indian cities than in Europe \u2014 treat "mapped trees" as a floor, not a count. Buildings and roads are usually close to complete.</p>`
     : `<div class="gv-card"><b id="gvCensusMiss">Still reading the feature census…</b><p>OpenStreetMap's query service throttles areas this size at peak hours, so this keeps retrying on its own. Everything above already stands \u2014 it comes from different sources.</p></div>`}
 
+    ${(GV.field && GV.field.areaBlock && GV.field.areaBlock()) || '<div id="gvfArea"></div>'}
+
     <div class="gv-areaacts">
       <button class="gv-btn gv-btn-primary" onclick="GV.ui.studio()">Design something here</button>
       <button class="gv-btn gv-btn-ghost" onclick="GV.streetView()">Street view</button>
@@ -14426,14 +14487,130 @@ GV.field = (() => {
   // Same thresholds as the Hub's red light (field-kit/src/hub/main.cpp).
   const ALERT = { pm: 60, wbgt: 31, soil: 20, vbat: 3400 };
   const F = { port: null, reader: null, writer: null, connected: false, hub: null,
-              devices: [], note: "", sync: "", cloudAt: 0, layer: null };
+              devices: [], note: "", sync: "", cloudAt: 0, layer: null, show: null, valLayer: null, legend: null };
+  const PEN_AGE_MS = 180 * 864e5;      // a push still describes the ground for months; air does not
+  const COMPACT_KPA = 2000;            // root growth restricted above about this (USDA NRCS, ~300 psi)
 
-  let D = null, saveT = 0, paintT = 0;
-  const db = () => D || (D = store.get("field.readings", {}) || {});
-  const save = () => { clearTimeout(saveT); saveT = setTimeout(() => store.set("field.readings", db()), 400); };
-  const kitLoc = () => store.get("field.loc", null);
-  const posMap = () => store.get("field.pos", {});
-  const nameMap = () => store.get("field.names", {});
+  /* Everything the kit stores is kept per account: two people sharing this
+     computer each see only their own kit. */
+  const acct = () => ((GV.auth && GV.auth.user && GV.auth.user.email) || "").toLowerCase();
+  const sk = n => "field." + n + ":" + acct();
+  let D = null, Dacct = null, saveT = 0, paintT = 0, markT = 0;
+  const db = () => {
+    if (!D || Dacct !== acct()) { Dacct = acct(); D = (Dacct && store.get(sk("readings"), {})) || {}; }
+    return D;
+  };
+  const save = () => {
+    const a = Dacct, d = D;
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { if (a) store.set("field.readings:" + a, d); }, 400);
+  };
+  const kitLoc = () => store.get(sk("loc"), null);
+  const posMap = () => store.get(sk("pos"), {});
+  const nameMap = () => store.get(sk("names"), {});
+
+  /* ---------- who may use the kit ----------
+     Every kit feature needs a signed-in Green Vision account with a kit
+     activated on it. The server enforces this for everything stored in the
+     account (registering a Hub, synced readings); this cache only saves a
+     round trip on start-up and lets a kit that was activated keep working
+     over USB and local Wi-Fi when the internet is down. */
+  const kitCache = () => { const k = store.get("field.kit", null); return k && k.email && k.email === acct() ? k : null; };
+  function signedIn() { const u = GV.auth && GV.auth.user; return !!(u && !u.local && u.session); }
+  function unlocked() { const k = kitCache(); return signedIn() && !!(k && k.activated); }
+  async function kitApi(path, opts) {
+    const u = GV.auth && GV.auth.user;
+    if (!(window.GVU && GVU.base && u && u.session)) return { status: 0, j: null };
+    try {
+      const r = await fetch(GVU.base.replace(/\/+$/, "") + path, {
+        method: (opts && opts.method) || "GET",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + u.session },
+        body: opts && opts.body ? JSON.stringify(opts.body) : undefined
+      });
+      let j = null; try { j = await r.json(); } catch (e) {}
+      if (r.status === 401) { try { GV.auth.signOut(); } catch (e) {} }
+      if (r.status === 403 && j && j.needs_activation) setKit({ activated: false });
+      return { status: r.status, j };
+    } catch (e) { return { status: 0, j: null }; }
+  }
+  function setKit(o) {
+    const was = unlocked();
+    store.set("field.kit", Object.assign({ email: acct(), at: Date.now() }, o));
+    if (was !== unlocked()) afterGate();
+  }
+  let checking = null;
+  async function checkKit(force) {
+    if (!signedIn()) return false;
+    const k = kitCache();
+    if (!force && k && Date.now() - k.at < 6 * 3600e3) return !!k.activated;
+    if (checking) return checking;
+    checking = (async () => {
+      const r = await kitApi("/field/status");
+      if (r.status === 200 && r.j) setKit({ activated: !!r.j.activated, kit: r.j.kit || null, since: r.j.since || null });
+      return unlocked();      // offline: what was known stands
+    })();
+    try { return await checking; } finally { checking = null; }
+  }
+  async function activate(code) {
+    if (!signedIn()) return { ok: false, msg: "Sign in first: the kit is linked to the account that activates it." };
+    const c = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const n = c.length === 18 && c.startsWith("GV") ? c.slice(2) : c;
+    if (n.length !== 16) return { ok: false, msg: "A kit code is GV- followed by 16 letters and numbers, as printed on the card in the kit's box." };
+    const r = await kitApi("/field/activate", { method: "POST", body: { code: n } });
+    if (r.status === 200 && r.j && r.j.activated) {
+      setKit({ activated: true, kit: r.j.kit || null, since: Date.now() });
+      return { ok: true, msg: "Field kit activated" + (r.j.kit ? " (" + r.j.kit + ")" : "") + ". It is linked to " + acct() + " and works whenever you are signed in to this account." };
+    }
+    if (r.status === 404) return { ok: false, msg: "That code is not valid. Check it against the card: the letters I, L and O and the digits 0 and 1 are never used." };
+    if (r.status === 409) return { ok: false, msg: "That code has already activated a kit on another Green Vision account. A code works for one account only." };
+    if (r.status === 400) return { ok: false, msg: (r.j && r.j.error) || "The server did not accept that code." };
+    if (r.status === 401) return { ok: false, msg: "Your sign-in has expired. Sign in again, then enter the code." };
+    if (r.status === 0) return { ok: false, msg: "Could not reach Green Vision. Activation needs the internet once; after that the kit works offline too." };
+    return { ok: false, msg: "Activation failed (HTTP " + r.status + "). Try again in a minute." };
+  }
+  let lastAcct = null;
+  function onAuth() {
+    const a = acct();
+    if (a === lastAcct) return;
+    lastAcct = a; D = null; LAN.since = {}; LAN.ok = {}; LAN.err = {};
+    afterGate();
+    checkKit(false).then(() => afterGate());
+  }
+  function afterGate() {
+    if (!unlocked() && F.connected) disconnect();
+    markSoon();
+    repaintSoon();
+    const ab = document.getElementById("gvpKit");
+    if (ab) accountBlock(ab);
+  }
+  function codeForm(id) {
+    return `<input class="gvf-code" id="${id}" placeholder="GV-XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" maxlength="24">` +
+      `<div class="gv-briefbtns"><button class="gv-mini gv-mini-ai" data-f="activate" data-code="${id}">Activate</button></div>` +
+      `<p class="gvf-msg" id="${id}Msg"></p>`;
+  }
+  function lockHtml() {
+    const u = GV.auth && GV.auth.user;
+    let inner;
+    if (!u) inner = `<h3>Sign in to use the field kit</h3><p class="gv-src">Field kit features are linked to a Green Vision account: connecting the Hub, its readings on the map and in reports, Wi-Fi updates and flashing firmware. Sign in, then enter the code from your kit.</p>` +
+      `<div class="gv-briefbtns"><button class="gv-mini gv-mini-ai" data-f="signin">Sign in</button></div>`;
+    else if (!signedIn()) inner = `<h3>Field kit needs a verified account</h3><p class="gv-src">This is a device-only account. Sign in with the emailed link in the Green Vision desktop app to activate a kit.</p>`;
+    else inner = `<h3>Activate your field kit</h3><p class="gv-src">Enter the code on the card inside the kit's box. It links the kit to <b>${esc(acct())}</b>; once used, the code cannot activate the kit on another account.</p>` + codeForm("gvfCode");
+    return `<div class="section"><div class="gvf-lock">${inner}</div></div>`;
+  }
+  /* The block in the account sheet: the same activation, next to sign-in. */
+  function accountBlock(el) {
+    if (!el) return;
+    const k = kitCache();
+    if (unlocked()) {
+      el.innerHTML = `<p class="gv-fine" style="margin:0 0 8px">Field kit <b>activated</b>${k.kit ? " (" + esc(k.kit) + ")" : ""}${k.since ? " on " + new Date(k.since).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" }) : ""}. It is linked to this account.</p>` +
+        `<div class="gv-onrow"><button class="gv-btn gv-btn-ghost" data-f="openkit">Open the Field kit</button><button class="gv-btn gv-btn-ghost" data-f="flash">Flash firmware</button></div>`;
+    } else if (signedIn()) {
+      el.innerHTML = `<p class="gv-fine" style="margin:0 0 4px">Have a Green Vision field kit? Enter the code from the card in its box to unlock its features on this account.</p>` + codeForm("gvpKitCode");
+    } else {
+      el.innerHTML = `<p class="gv-fine">Field kit activation needs a verified account.</p>`;
+    }
+    bindIn(el);
+  }
 
   const nf = (x, d) => (x == null || !isFinite(x)) ? "—" : Number(x).toFixed(d == null ? 0 : d);
   const shortId = dev => String(dev || "").slice(-4).toUpperCase();
@@ -14494,7 +14671,12 @@ GV.field = (() => {
   /* ---------- ingest ---------- */
   function ingest(m, src) {
     if (!m || typeof m !== "object") return false;
-    if (m.t === "hello") { F.hub = m; repaintSoon(); return true; }
+    if (m.t === "hello") {
+      // The LAN token is remembered (for reading this Hub over Wi-Fi) and never shown.
+      if (m.hub) rememberLan(m.hub, m.ip, m.lan_token);
+      F.hub = Object.assign({}, m); delete F.hub.lan_token;
+      repaintSoon(); return true;
+    }
     if (m.t === "devices") { F.devices = Array.isArray(m.list) ? m.list : []; repaintSoon(); return true; }
     if (m.t === "ack") { if (m.msg) note((m.ok ? "Hub: " : "Hub refused: ") + m.msg); return true; }
     if (m.t === "paired") { note("New device paired with the Hub: " + shortId(m.dev)); return true; }
@@ -14504,6 +14686,7 @@ GV.field = (() => {
       repaintSoon(); return true;
     }
     if (m.t !== "reading" || !m.dev || !KIND[m.kind] || !m.v || typeof m.v !== "object") return false;
+    if (!unlocked()) return false;
     const all = db();
     const e = all[m.dev] || (all[m.dev] = { kind: m.kind, rows: [] });
     e.kind = m.kind;
@@ -14513,11 +14696,12 @@ GV.field = (() => {
     if (e.rows.some(r => r.seq === m.seq && Math.abs(r.ts - ts) < 120000)) return false;
     e.rows.push({ ts, tsSrc: m.ts ? "hub" : (src === "cloud" ? "server" : "app"), seq: m.seq,
                   cal: !!m.cal, vbat: m.vbat_mv || 0, v: m.v, src,
+                  ai: m.ai && typeof m.ai === "object" && !Array.isArray(m.ai) ? m.ai : undefined,
                   lat: isFinite(m.lat) ? +m.lat : undefined, lon: isFinite(m.lon) ? +m.lon : undefined });
     if (e.rows.length > 1 && e.rows[e.rows.length - 2].ts > ts) e.rows.sort((a, b) => a.ts - b.ts);
     const cap = CAP[m.kind] || 1000;
     if (e.rows.length > cap) e.rows.splice(0, e.rows.length - cap);
-    save(); repaintSoon(); drawMarkers();
+    save(); repaintSoon(); markSoon();
     return true;
   }
   function ingestLine(line, opt) {
@@ -14533,6 +14717,7 @@ GV.field = (() => {
     catch (e) { note("The Hub did not take that: " + (e.message || e)); return false; }
   }
   async function connect() {
+    if (!unlocked()) { note("Sign in and activate your field kit first"); return; }
     const why = serialBlocker();
     if (why) { note(why); return; }
     try {
@@ -14586,19 +14771,97 @@ GV.field = (() => {
   }
 
   /* ---------- account ---------- */
+  /* Readings the Hub uploaded to the account, and where each Hub is on its
+     own Wi-Fi (so this app can read it directly when it is on the same
+     network). Every minute while the kit is unlocked. */
   async function pullCloud(force) {
-    if (!(GV.auth && GV.auth.isIn() && window.GVU && GVU.base)) return;
-    if (!force && Date.now() - F.cloudAt < 120000) return;
+    if (!unlocked() || !(window.GVU && GVU.base)) return;
+    if (!force && Date.now() - F.cloudAt < 60000) return;
+    const first = !F.cloudAt;
     F.cloudAt = Date.now();
-    const j = await gvuApi("/field/latest");
-    if (!j || !j.ok || !Array.isArray(j.readings)) return;
-    for (const r of j.readings) ingest(Object.assign({ t: "reading" }, r), "cloud");
+    const r = await kitApi("/field/latest?days=" + (first || force ? 7 : 1));
+    const j = r.j;
+    if (r.status !== 200 || !j || !j.ok || !Array.isArray(j.readings)) return;
+    (j.hubs || []).forEach(h => rememberLan(h.hub, h.lan_ip, h.lan_token));
+    for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x), "cloud");
   }
+
+  /* ---------- the Hub on the same Wi-Fi or hotspot ----------
+     A Hub on Wi-Fi serves its newest readings on port 80 to anyone holding
+     its LAN token. The app learns the address and the token from the Hub
+     over USB, or from the account (the Hub sends both inside its signed
+     uploads). Plain http to a private address: skipped on the https web
+     build, which the browser would block anyway. */
+  const LAN = { since: {}, ok: {}, err: {}, busy: false, again: false };
+  const lanMap = () => store.get(sk("lan"), {});
+  function rememberLan(hub, ip, token) {
+    if (!acct() || !/^hub-[0-9a-f]{6}$/.test(String(hub || ""))) return;
+    const m = lanMap(), o = m[hub] || {};
+    let ch = false;
+    if (ip && /^(10|172|192)\.[0-9.]+$/.test(ip) && o.ip !== ip) { o.ip = ip; ch = true; }
+    if (token && /^[0-9a-f]{32}$/.test(token) && o.token !== token) { o.token = token; ch = true; }
+    if (!ch) return;
+    m[hub] = o; store.set(sk("lan"), m);
+  }
+  async function pollLan() {
+    if (!unlocked() || location.protocol === "https:") return;
+    // A poll asked for while one is running (a new address typed) runs right after it.
+    if (LAN.busy) { LAN.again = true; return; }
+    const m = lanMap();
+    LAN.busy = true;
+    try {
+      for (const hub of Object.keys(m)) {
+        const t = m[hub], host = (t.manual || t.ip || "").trim();
+        if (!host || !t.token) continue;
+        for (let pass = 0; pass < 2; pass++) {
+          const since = LAN.since[hub] || 0;
+          let j = null, status = 0;
+          try {
+            const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 4000);
+            const r = await fetch("http://" + host + "/api/readings?since=" + since,
+              { headers: { "X-GV-Token": t.token }, signal: ctl.signal, cache: "no-store" });
+            clearTimeout(to);
+            status = r.status;
+            if (r.ok) j = await r.json();
+          } catch (e) {}
+          if (status === 401) { LAN.err[hub] = "the Hub at " + host + " refused this app's key (it was cleared). Connect it by USB once to pick up the new one."; break; }
+          if (!j) { LAN.err[hub] = "not reachable at " + host + ". Is this computer on the same Wi-Fi or hotspot as the Hub?"; break; }
+          if (j.hub && j.hub !== hub) { LAN.err[hub] = "a different Hub (" + j.hub + ") answers at " + host; break; }
+          // The Hub restarted and counts from 1 again: read everything it has.
+          if (since && +j.next - 1 < since) { LAN.since[hub] = 0; continue; }
+          let mx = since;
+          for (const x of (j.readings || [])) {
+            if (x && x.r) ingest(Object.assign({}, x.r, { t: "reading" }), "wifi");
+            if (x && x.id > mx) mx = x.id;
+          }
+          LAN.since[hub] = mx; LAN.ok[hub] = Date.now(); delete LAN.err[hub];
+          break;
+        }
+      }
+    } finally { LAN.busy = false; }
+    if (dockTab === "field") repaintSoon();
+    if (LAN.again) { LAN.again = false; return pollLan(); }
+  }
+  function lanHtml() {
+    const m = lanMap(), hubs = Object.keys(m);
+    if (!hubs.length) return `<p class="gv-src">Wi-Fi updates: once your Hub is on Wi-Fi (Setup), connect it by USB once, or let it upload to your account, and this app reads it directly whenever this computer is on the same Wi-Fi or hotspot.</p>`;
+    if (location.protocol === "https:") return `<p class="gv-src">Wi-Fi updates from the Hub work in the desktop app; this web page can only show what the Hub uploads to your account.</p>`;
+    return hubs.map(h => {
+      const t = m[h], host = t.manual || t.ip;
+      const st = LAN.ok[h] && !LAN.err[h] ? `reading over Wi-Fi at ${esc(host)}, last ${ago(LAN.ok[h])}`
+        : LAN.err[h] ? esc(LAN.err[h]) : host ? `looking for it at ${esc(host)}…` : "address not known yet";
+      return `<div class="gvf-cal"><b>${esc(h)} on Wi-Fi: ${st}</b>` +
+        `<input type="text" placeholder="${esc(t.ip || "address, e.g. 192.168.1.42")}" value="${esc(t.manual || "")}" data-lanfor="${esc(h)}" style="width:170px" title="Leave empty to use the address the Hub reports; or type its IP or ${esc(h)}.local">` +
+        `<button class="gv-mini" data-f="lanset" data-hub="${esc(h)}">Use this address</button></div>`;
+    }).join("");
+  }
+
   async function registerHub() {
-    if (!(GV.auth && GV.auth.isIn())) { note("Sign in first: the Hub is registered to your account"); return; }
+    if (!unlocked()) { note("Sign in and activate your field kit first: the Hub is registered to your account"); return; }
     if (!F.hub) { note("Connect the Hub first"); return; }
-    const j = await gvuApi("/field/devices", { method: "POST", body: { hub: F.hub.hub, fw: F.hub.fw } });
-    if (!j || !j.ok || !j.key) { note("The server did not register the Hub. Try again when you are online."); return; }
+    const r = await kitApi("/field/devices", { method: "POST", body: { hub: F.hub.hub, fw: F.hub.fw } });
+    const j = r.j;
+    if (r.status !== 200 && r.status !== 201 || !j || !j.ok || !j.key) { note("The server did not register the Hub. Try again when you are online."); return; }
     // The key goes from the server straight to the Hub. It is not shown,
     // logged or kept in this app: the Hub is the only place it lives.
     const ok = await send({ cmd: "key", device: j.device, key: j.key, url: GVU.base.replace(/\/+$/, "") });
@@ -14611,10 +14874,11 @@ GV.field = (() => {
            0.00391838 * Math.pow(rh, 1.5) * Math.atan(0.023101 * rh) - 4.686035;
   }
   function demo() {
+    if (!unlocked()) { note("Sign in and activate your field kit first"); return; }
     const c = kitLoc() || (GV.aoi ? { lat: GV.aoi.lat, lon: GV.aoi.lon }
             : window.lastPoint ? { lat: window.lastPoint[0], lon: window.lastPoint[1] } : null);
     if (!c) { note("Click a place on the map first, so the demo kit has somewhere to stand"); return; }
-    if (!kitLoc()) store.set("field.loc", c);
+    if (!kitLoc()) store.set(sk("loc"), c);
     const now = Date.now(), H = 3600e3, rnd = (a, b) => a + Math.random() * (b - a);
     let seq = 1;
     for (let k = 47; k >= 0; k--) {
@@ -14645,7 +14909,7 @@ GV.field = (() => {
     [["de000000a0a1", 0.0004, 0.0002], ["de000000a0b2", -0.0003, 0.0005], ["de000000a0e1", 0.0002, -0.0004]].forEach(([d, a, b]) => {
       if (!pm[d]) pm[d] = { lat: c.lat + a, lon: c.lon + b };
     });
-    store.set("field.pos", pm);
+    store.set(sk("pos"), pm);
     note("Demo data added. It is marked SIMULATED everywhere and is never synced or used as a measurement.");
     drawMarkers(); repaintSoon();
   }
@@ -14653,7 +14917,7 @@ GV.field = (() => {
     const all = db();
     Object.keys(all).forEach(k => { if (all[k].sim) delete all[k]; });
     const pm = posMap(); Object.keys(pm).forEach(k => { if (k.startsWith("de000000")) delete pm[k]; });
-    store.set("field.pos", pm); save(); drawMarkers(); repaintSoon();
+    store.set(sk("pos"), pm); save(); markSoon(); repaintSoon();
   }
 
   /* ---------- where things are ---------- */
@@ -14678,10 +14942,19 @@ GV.field = (() => {
       (last.vbat && last.vbat < ALERT.vbat);
     return bad ? "alert" : "ok";
   }
+  function markSoon() {
+    clearTimeout(markT);
+    markT = setTimeout(() => {
+      drawMarkers(); drawLayer();
+      const a = document.getElementById("gvfArea");
+      if (a) a.outerHTML = areaBlock() || '<div id="gvfArea"></div>';
+    }, 200);
+  }
   function drawMarkers() {
     if (!window.map || !window.L) return;
     if (!F.layer) F.layer = L.layerGroup().addTo(map);
     F.layer.clearLayers();
+    if (!unlocked() || F.show) return;     // a value layer replaces the plain dots
     const all = db();
     for (const dev of Object.keys(all)) {
       const e = all[dev], p = devPos(dev), last = e.rows[e.rows.length - 1];
@@ -14695,23 +14968,133 @@ GV.field = (() => {
     }
   }
 
+  /* ---------- map layers: the kit's own numbers on the map ---------- */
+  const avg = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  const meanSoil = v => avg((v.soil_pct || []).filter(x => x != null && isFinite(x)).map(Number));
+  const METRIC = {
+    soil: { label: "Soil wetness", unit: "%", d: 0, kinds: ["tag", "node"],
+            get: (k, v) => k === "tag" ? meanSoil(v) : v.soil_pct,
+            bands: [[20, "#e5484d", "under 20 %: needs water (the Hub's alert)"], [35, "#e6a23c", "20 to 35 %"], [1e9, "#2f80ed", "over 35 %: moist"]],
+            src: "capacitive probes, 0 = dry air, 100 = water (an index, not water content)" },
+    dust: { label: "Dust (estimate)", unit: "µg/m³", d: 0, kinds: ["node"], get: (k, v) => v.dust_ugm3,
+            bands: [[30, "#12b981", "under 30"], [60, "#e6a23c", "30 to 60"], [1e9, "#e5484d", "over 60 (CPCB 24-hour PM2.5 limit)"]],
+            src: "GP2Y1010 optical sensor; all dust, not only PM2.5" },
+    wbgt: { label: "Heat stress (WBGT)", unit: "°C", d: 1, kinds: ["node"], get: (k, v) => v.wbgt_c,
+            bands: [[28, "#12b981", "under 28"], [31, "#e6a23c", "28 to 31: limit heavy work"], [1e9, "#e5484d", "over 31 (the Hub's alert)"]],
+            src: "AHT20 + 40 mm black globe, ISO 7243 outdoor formula (estimate)" },
+    temp: { label: "Air temperature", unit: "°C", d: 1, kinds: ["node"], get: (k, v) => v.t_air_c, area: true },
+    rh:   { label: "Humidity", unit: "%", d: 0, kinds: ["node"], get: (k, v) => v.rh_pct, area: true },
+    ci:   { label: "Soil compaction", unit: "kPa", d: 0, kinds: ["pen"], get: (k, v, r) => r.cal ? v.peak_ci_kpa : null, age: PEN_AGE_MS,
+            bands: [[1000, "#12b981", "under 1,000"], [COMPACT_KPA, "#e6a23c", "1,000 to 2,000"], [1e9, "#e5484d", "over 2,000: roots restricted (USDA NRCS)"]],
+            src: "Penetrometer peak cone index, calibrated pushes only (ASAE S313 cone)" }
+  };
+  const LAYER_KEYS = ["soil", "dust", "wbgt", "ci"];
+  const colourFor = (M, x) => (M.bands.find(b => x < b[0]) || M.bands[M.bands.length - 1])[1];
+  function latestOf(e, M) {
+    for (let i = e.rows.length - 1; i >= 0; i--) {
+      const r = e.rows[i], x = M.get(e.kind, r.v, r);
+      if (x != null && isFinite(x)) return { r, x: +x };
+    }
+    return null;
+  }
+  function drawLayer() {
+    if (!window.map || !window.L) return;
+    if (!F.valLayer) F.valLayer = L.layerGroup().addTo(map);
+    F.valLayer.clearLayers();
+    if (F.legend) { try { map.removeControl(F.legend); } catch (e) {} F.legend = null; }
+    const M = F.show && METRIC[F.show];
+    if (!M || !unlocked()) return;
+    const all = db(), maxAge = M.age || 3 * 864e5;
+    let n = 0, sim = false;
+    for (const dev of Object.keys(all)) {
+      const e = all[dev];
+      if (M.kinds.indexOf(e.kind) < 0) continue;
+      const hit = latestOf(e, M), p = devPos(dev);
+      if (!hit || !p || Date.now() - hit.r.ts > maxAge) continue;
+      n++; if (e.sim) sim = true;
+      const c = L.circleMarker([p.lat, p.lon], { radius: 15, color: "#fff", weight: 2, fillColor: colourFor(M, hit.x),
+        fillOpacity: .92, dashArray: e.sim ? "4 3" : null });
+      c.bindTooltip(nf(hit.x, M.d), { permanent: true, direction: "center", className: "gvf-lbl" });
+      c.on("click", () => GV.ui.field());
+      c.bindPopup(`<b>${esc(M.label)}: ${nf(hit.x, M.d)} ${M.unit}</b><br>${esc(devName(dev, e))}${e.sim ? " · <b style=\"color:#e5484d\">SIMULATED</b>" : ""}<br>${esc(when(hit.r.ts))} · ${esc(M.src)}${hit.r.cal ? "" : " · uncalibrated"}`);
+      F.valLayer.addLayer(c);
+    }
+    const lg = L.control({ position: "bottomleft" });
+    lg.onAdd = () => {
+      const d = L.DomUtil.create("div", "gvf-legend");
+      d.innerHTML = `<b>${esc(M.label)} (${M.unit}), field kit</b>` +
+        M.bands.map(b => `<div><i style="background:${b[1]}"></i>${esc(b[2])}</div>`).join("") +
+        `<small>${n ? "Latest reading per device" + (M.age ? ", last 6 months" : ", last 3 days") : "No readings of this yet"}. ${esc(M.src)}.${sim ? " Dashed = SIMULATED." : ""}</small>`;
+      return d;
+    };
+    lg.addTo(map); F.legend = lg;
+  }
+
   /* ---------- what the point report and the engine get ---------- */
-  function nearby(lat, lon, includeSim) {
+  function nearby(lat, lon, includeSim, radius) {
     const all = db(), out = [];
+    if (!unlocked()) return out;
     for (const dev of Object.keys(all)) {
       const e = all[dev];
       if (e.sim && !includeSim) continue;
       const p = devPos(dev), last = e.rows[e.rows.length - 1];
-      if (!p || !last || Date.now() - last.ts > FRESH_MS) continue;
+      if (!p || !last || Date.now() - last.ts > (e.kind === "pen" ? PEN_AGE_MS : FRESH_MS)) continue;
       const m = haversine(lat, lon, p.lat, p.lon) * 1000;
-      if (m <= NEAR_M) out.push({ dev, e, last, m });
+      if (m <= (radius || NEAR_M)) out.push({ dev, e, last, m });
     }
     return out.sort((a, b) => a.m - b.m);
+  }
+  /* Measured compaction under a design, for the cost: the median peak cone
+     index of calibrated pushes within 500 m in the last 6 months. */
+  function compactionAt(lat, lon) {
+    const ci = [], who = [];
+    for (const n of nearby(lat, lon, false)) {
+      if (n.e.kind !== "pen") continue;
+      n.e.rows.forEach(r => { if (r.cal && Date.now() - r.ts < PEN_AGE_MS && isFinite(r.v.peak_ci_kpa)) ci.push(+r.v.peak_ci_kpa); });
+      who.push(devName(n.dev, n.e) + ", last push " + when(n.last.ts));
+    }
+    if (!ci.length) return null;
+    ci.sort((a, b) => a - b);
+    const kpa = ci.length % 2 ? ci[(ci.length - 1) / 2] : (ci[ci.length / 2 - 1] + ci[ci.length / 2]) / 2;
+    return { kpa, n: ci.length, source: who.join("; ") };
+  }
+  /* The Area panel's block: the kit's devices inside the study area. */
+  function areaBlock() {
+    if (!unlocked() || !GV.aoi) return "";
+    const near = nearby(GV.aoi.lat, GV.aoi.lon, true, Math.max(GV.aoi.r_m || 0, NEAR_M));
+    if (!near.length) return "";
+    const rows = [];
+    for (const key of ["soil", "dust", "wbgt", "temp", "rh", "ci"]) {
+      const M = METRIC[key], win = M.age || FRESH_MS;
+      const devs = near.filter(n => M.kinds.indexOf(n.e.kind) >= 0);
+      if (!devs.length) continue;
+      const series = [], latest = [];
+      devs.forEach(n => {
+        const L0 = latestOf(n.e, M);
+        if (L0 && Date.now() - L0.r.ts < win) latest.push(L0.x);
+        n.e.rows.forEach(r => { if (Date.now() - r.ts < win) { const x = M.get(n.e.kind, r.v, r); if (x != null && isFinite(x)) series.push([r.ts, +x]); } });
+      });
+      if (!latest.length) continue;
+      series.sort((a, b) => a[0] - b[0]);
+      const vals = series.map(s => s[1]), now = avg(latest);
+      const col = M.bands ? colourFor(M, now) : null;
+      rows.push(`<div class="gv-crow"><span>${esc(M.label)}${M.age ? " (6 months)" : ""}</span><b${col ? ` style="color:${col}"` : ""}>${nf(now, M.d)} ${M.unit}</b>` +
+        `<em>${M.age ? vals.length + " pushes" : "24 h"}: ${nf(Math.min(...vals), M.d)} to ${nf(Math.max(...vals), M.d)}${latest.length > 1 ? " · " + latest.length + " devices" : ""}</em></div>` +
+        (vals.length > 2 && !M.age ? spark(vals, col) : ""));
+    }
+    if (!rows.length) return "";
+    const anySim = near.some(n => n.e.sim);
+    const via = [...new Set(near.map(n => ({ usb: "USB", wifi: "Wi-Fi", cloud: "your account", sim: "demo" })[n.last.src] || n.last.src))].join(", ");
+    return `<div class="gv-card gvf-area" id="gvfArea"><b>Measured by your field kit</b>` +
+      `<p style="margin:4px 0 6px">${near.length} device${near.length > 1 ? "s" : ""} in this area, latest reading via ${esc(via)}.` +
+      (anySim ? ` <b style="color:#e5484d">Includes SIMULATED demo readings.</b>` : "") + `</p>${rows.join("")}` +
+      `<p class="gv-fine" style="margin-top:6px">Measured on the ground, unlike the satellite and weather-model figures above. Bold value: the latest from each device, averaged. Uncalibrated probes and sensors are estimates; the Field kit tab says which.</p></div>`;
   }
   /* For /api/recommend: soil measured within 500 m in the last day, real
      readings only. Calibrated probes are preferred; an uncalibrated one is
      still sent, flagged, so the engine can say so. */
   function measuredAt(lat, lon) {
+    if (!unlocked()) return null;
     const near = nearby(lat, lon, false);
     const soil = [];
     let tSoil = null, ci = null, cal = true, src = [];
@@ -14730,6 +15113,7 @@ GV.field = (() => {
              calibrated: cal, source: "Green Vision field kit: " + src.join(", ") };
   }
   function reportSection(lat, lon) {
+    if (!unlocked()) return "";
     const near = nearby(lat, lon, true);
     if (!near.length) return "";
     const cards = [], facts = [];
@@ -14746,7 +15130,7 @@ GV.field = (() => {
     if (Array.isArray(window.__gvAreaFacts)) facts.slice(0, 2).forEach(f => { if (!__gvAreaFacts.includes(f)) __gvAreaFacts.push(f); });
     const anySim = near.some(n => n.e.sim);
     return `<div class="section" id="pField"><h3>Measured on site</h3>` +
-      `<p style="font-size:11.5px;color:var(--ink-soft);margin:0 0 8px;line-height:1.5">From your Green Vision field kit, within ${NEAR_M} m and the last 24 hours. ` +
+      `<p style="font-size:11.5px;color:var(--ink-soft);margin:0 0 8px;line-height:1.5">From your Green Vision field kit, within ${NEAR_M} m and the last 24 hours (penetrometer pushes: the last 6 months). ` +
       `The figures above are estimates from far away; these were measured here.` +
       (anySim ? ` <b style="color:#e5484d">Some of these are SIMULATED demo readings, not measurements.</b>` : "") + `</p>` +
       `<div class="mgrid">${cards.join("")}</div></div>`;
@@ -14778,6 +15162,31 @@ GV.field = (() => {
     return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}" preserveAspectRatio="none" style="display:block;margin-top:6px">` +
       `<polyline points="${pts}" fill="none" stroke="${col || "var(--brand)"}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
   }
+  /* The Hub's own analysis of the newest reading (firmware 1.2.0+, lib/gvkit/gv_ai):
+     learned from this site's readings, so it is labelled an estimate. */
+  const FAULTS = [[1, "dust sensor stuck"], [2, "temperature stuck"], [4, "a soil probe unplugged"], [8, "a soil probe stuck"],
+                  [16, "an impossible value"], [32, "globe probe out of the globe"], [64, "battery falling fast"]];
+  function aiLine(kind, a) {
+    if (!a) return "";
+    const out = [], hrs = h => h < 1 ? "under an hour" : h < 48 ? Math.round(h) + " h" : Math.round(h / 24) + " days";
+    if (kind === "node") {
+      if (a.air_band) out.push("air: " + a.air_band + " (CPCB band, dust estimate)");
+      if (a.dust_unusual) out.push("dust unusual for this site");
+      if (isFinite(a.wbgt_1h)) out.push("WBGT in 1 h about " + nf(a.wbgt_1h, 1) + " °C" + (a.heat_1h ? " (heat limit)" : ""));
+    }
+    if ((kind === "node" || kind === "tag") && isFinite(a.water_in_h)) out.push("soil reaches 20 % in about " + hrs(a.water_in_h));
+    if (kind === "tag" && a.need && a.need !== "ok") out.push(a.need === "now" ? "water now" : "water soon");
+    if (kind === "pen") {
+      if (a.compaction) out.push("compaction: " + a.compaction);
+      if (a.stone) out.push("stone or root strike in this push");
+      if (isFinite(a.layer_frac)) out.push("hard layer about " + Math.round(a.layer_frac * 100) + "% into the push");
+      if (a.valid === false) out.push("push not usable");
+    }
+    if (isFinite(a.batt_days)) out.push("battery about " + hrs(a.batt_days * 24) + " left");
+    const f = FAULTS.filter(([b]) => (a.faults | 0) & b).map(x => x[1]);
+    if (f.length) out.push("check: " + f.join(", "));
+    return out.length ? `<div class="gv-src" style="margin-top:6px"><b>Hub analysis (estimate, learned on site):</b> ${esc(out.join(" · "))}</div>` : "";
+  }
   function deviceCard(dev, e) {
     const last = e.rows[e.rows.length - 1];
     if (!last) return "";
@@ -14797,11 +15206,11 @@ GV.field = (() => {
     }
     return `<div class="gvf-card${st === "alert" ? " gvf-alert" : ""}">` +
       `<div class="gvf-h"><b>${esc(devName(dev, e))}</b>${badge}</div>` +
-      `<div class="gv-src">${esc(KIND[e.kind])} · ${shortId(dev)} · last report ${ago(last.ts)} (${when(last.ts)}, time from ${last.tsSrc})${batt} · via ${last.src === "cloud" ? "your account" : last.src === "sim" ? "demo" : "USB"}</div>` +
+      `<div class="gv-src">${esc(KIND[e.kind])} · ${shortId(dev)} · last report ${ago(last.ts)} (${when(last.ts)}, time from ${last.tsSrc})${batt} · via ${last.src === "cloud" ? "your account" : last.src === "sim" ? "demo" : last.src === "wifi" ? "Wi-Fi" : "USB"}</div>` +
       `<div class="mgrid" style="margin-top:8px">` +
         rows.map(r => metric(esc(r[0]), nf(r[1], r[2]) + " " + r[3], esc(r[4]), null)).join("") + `</div>` +
       (e.kind !== "pen" ? `<div class="gv-src" style="margin-top:6px">${e.kind === "node" ? "Dust" : "Driest probe"}, last ${series.filter(x => x != null).length} reports:</div>` + spark(series) : "") +
-      extra +
+      aiLine(e.kind, last.ai) + extra +
       `<div class="gv-briefbtns" style="margin-top:8px"><button class="gv-mini" data-f="place" data-dev="${esc(dev)}">Place at the selected point</button>` +
       `<button class="gv-mini" data-f="rename" data-dev="${esc(dev)}">Rename</button></div></div>`;
   }
@@ -14817,19 +15226,24 @@ GV.field = (() => {
         `<input type="number" min="100" max="20000" step="50" placeholder="grams" data-grams="${id}" style="width:80px">${b("pen_scale", "Known weight")}${b("reset", "Reset")}</div>`;
       return "";
     }).join("");
-    const signedIn = GV.auth && GV.auth.isIn();
     return `<div class="section"><h3>Setup</h3>` +
       `<p class="gv-src">Each step is queued on the Hub and carried out the next time that device reports: within 5 minutes for the Field Node and 15 for a Tag (press its reset button to report now). The Penetrometer does it on its next push: push once, let go, and while its light blinks fast for 10 seconds leave it untouched (zero) or rest the weight on the knob.</p>` +
       `<div class="gv-briefbtns"><button class="gv-mini" data-f="loc">Kit location = the selected point</button><button class="gv-mini" data-f="devices">Refresh the device list</button></div>` +
       (cal || `<p class="gv-src">No devices have reported yet.</p>`) +
-      `<h3 style="margin-top:14px">Upload to your account (optional)</h3>` +
-      `<p class="gv-src">The Hub can upload readings over Wi-Fi so they reach every computer you sign in on. The Wi-Fi password is written to the Hub only; this app does not keep it.</p>` +
+      `<h3 style="margin-top:14px">Wi-Fi</h3>` +
+      `<p class="gv-src">On Wi-Fi (a router or a phone hotspot) the Hub does two things: this app reads it directly whenever this computer is on the same network, and, once registered, it uploads readings to your account so they reach every computer you sign in on. The Wi-Fi password is written to the Hub only; this app does not keep it.</p>` +
       `<div class="gvf-cal"><input type="text" placeholder="Wi-Fi name" id="gvfSsid" autocomplete="off" style="width:130px"><input type="password" placeholder="password" id="gvfPass" autocomplete="off" style="width:110px"><button class="gv-mini" data-f="wifi">Send to Hub</button><button class="gv-mini" data-f="wifioff">Wi-Fi off</button></div>` +
-      `<div class="gv-briefbtns"><button class="gv-mini" data-f="register"${signedIn ? "" : " disabled title=\"Sign in first\""}>Register this Hub to my account</button><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi and key</button></div>` +
+      `<div class="gv-briefbtns"><button class="gv-mini" data-f="register">Register this Hub to my account</button><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi and key</button></div>` +
       (F.sync ? `<p class="gv-src">${esc(F.sync)}</p>` : "") + `</div>`;
   }
   function draw() {
     if (dockTab !== "field") return;
+    if (!unlocked()) {
+      dockBody(lockHtml(), true);
+      bind();
+      if (signedIn() && !kitCache()) checkKit(true);
+      return;
+    }
     pullCloud(false).then(() => {});
     const all = db(), devs = Object.keys(all).filter(d => all[d].rows && all[d].rows.length);
     const block = serialBlocker();
@@ -14846,23 +15260,53 @@ GV.field = (() => {
         (F.connected ? `<button class="gv-mini" data-f="disconnect">Disconnect</button>` : `<button class="gv-mini gv-mini-ai" data-f="connect"${block ? " disabled" : ""}>Connect the Hub (USB)</button>`) +
         `<button class="gv-mini" data-f="demo">Add demo data</button>` +
         (devs.some(d => all[d].sim) ? `<button class="gv-mini" data-f="cleardemo">Remove demo data</button>` : "") +
-        (GV.auth && GV.auth.isIn() ? `<button class="gv-mini" data-f="cloud">Fetch from my account</button>` : "") +
+        `<button class="gv-mini" data-f="cloud">Fetch from my account</button>` +
+        `<button class="gv-mini" data-f="flash">Flash firmware…</button>` +
       `</div>` +
+      lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
       (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") + `</div>` +
+      `<div class="section"><h3>Show on the map</h3><div class="gvf-seg">` +
+        `<button data-f="layer" data-k=""${F.show ? "" : ' class="on"'}>Devices only</button>` +
+        LAYER_KEYS.map(k => `<button data-f="layer" data-k="${k}"${F.show === k ? ' class="on"' : ""}>${esc(METRIC[k].label)}</button>`).join("") +
+      `</div><p class="gv-src">Colours each device's latest reading on the map, with a legend. Readings in the study area also show in the Area panel.</p></div>` +
       `<div class="section"><h3>Devices</h3>` +
       (devs.length ? devs.map(d => deviceCard(d, all[d])).join("") : `<p class="gv-src">Nothing yet. Connect the Hub, or add demo data to see how this looks.</p>`) +
       `</div>` +
       (F.connected ? setupHtml(all) : ""), true);
     bind();
   }
-  function bind() {
-    const body = document.getElementById("gvDockBody");
+  function bind() { bindIn(document.getElementById("gvDockBody")); }
+  function bindIn(body) {
     if (!body) return;
     body.querySelectorAll("[data-f]").forEach(el => {
       const f = el.dataset.f, dev = el.dataset.dev;
       if (f === "depth") { el.onchange = () => setDepth(dev, +el.value); return; }
       el.onclick = async () => {
+        if (f === "signin") return openAuth();
+        if (f === "activate") {
+          const inp = document.getElementById(el.dataset.code), msg = document.getElementById(el.dataset.code + "Msg");
+          el.disabled = true;
+          if (msg) { msg.className = "gvf-msg"; msg.textContent = "Checking the code…"; }
+          const r = await activate(inp ? inp.value : "");
+          el.disabled = false;
+          if (msg) { msg.className = "gvf-msg " + (r.ok ? "good" : "bad"); msg.textContent = r.msg; }
+          if (r.ok) { if (inp) inp.value = ""; toast(r.msg); }
+          return;
+        }
+        if (f === "openkit") { closeSheet(); return GV.ui.field(); }
+        if (f === "flash") { if (body.id === "gvpKit") closeSheet(); return openFlasher(); }
+        if (f === "layer") { F.show = el.dataset.k || null; markSoon(); return repaintSoon(); }
+        if (f === "lanset") {
+          const inp = body.querySelector(`[data-lanfor="${el.dataset.hub}"]`), m = lanMap(), h = el.dataset.hub;
+          if (!m[h]) return;
+          const v = inp ? inp.value.trim() : "";
+          if (v && !/^[a-z0-9.-]{3,64}(:\d{2,5})?$/i.test(v)) return note("Type an address like 192.168.1.42 or " + h + ".local");
+          if (v) m[h].manual = v; else delete m[h].manual;
+          store.set(sk("lan"), m); LAN.since[h] = 0; delete LAN.err[h]; delete LAN.ok[h];
+          pollLan(); return repaintSoon();
+        }
+        if (!unlocked()) return note("Sign in and activate your field kit first");
         if (f === "connect") return connect();
         if (f === "disconnect") return disconnect();
         if (f === "demo") return demo();
@@ -14882,21 +15326,21 @@ GV.field = (() => {
         if (f === "loc") {
           const c = hereNow();
           if (!c) return note("Click the kit's place on the map first");
-          store.set("field.loc", c);
+          store.set(sk("loc"), c);
           if (F.connected) await send({ cmd: "loc", lat: c.lat, lon: c.lon });
-          drawMarkers(); return repaintSoon();
+          markSoon(); return repaintSoon();
         }
         if (f === "place") {
           const c = hereNow();
           if (!c) return note("Click where the device is on the map first");
-          const pm = posMap(); pm[dev] = c; store.set("field.pos", pm);
-          drawMarkers(); return repaintSoon();
+          const pm = posMap(); pm[dev] = c; store.set(sk("pos"), pm);
+          markSoon(); return repaintSoon();
         }
         if (f === "rename") {
           const nm = window.prompt("Name for this device (for example 'Neem by the gate')", devName(dev, db()[dev]));
           if (nm == null) return;
           const n = nameMap(); if (nm.trim()) n[dev] = nm.trim().slice(0, 40); else delete n[dev];
-          store.set("field.names", n); drawMarkers(); return repaintSoon();
+          store.set(sk("names"), n); markSoon(); return repaintSoon();
         }
         if (f === "calib") {
           const what = el.dataset.what;
@@ -14924,10 +15368,176 @@ GV.field = (() => {
       if (F.port && ev.target === F.port) { F.connected = false; F.hub = null; F.writer = null; F.port = null; note("The Hub was unplugged"); }
     });
   }
-  function init() { hookReport(); drawMarkers(); }
+  /* ---------- Flash firmware: a full page ----------
+     Writes the kit's own firmware (built by scripts/build_firmware.py and
+     bundled with the app) to a board on USB, with esptool-js. The four
+     parts are written separately so the NVS sector, where each module keeps
+     its calibration and pairing, survives a re-flash. */
+  let FL = null;
+  async function loadFw(name) {
+    const Dk = window.__GV_DESKTOP__;
+    if (Dk && Dk.firmware) {
+      const r = await Dk.firmware(name);
+      if (r && r.data) return new Uint8Array(r.data);
+      throw new Error((r && r.error) || "firmware file missing");
+    }
+    const r = await fetch("firmware/" + name, { cache: "no-store" });
+    if (!r.ok) throw new Error("firmware file missing (HTTP " + r.status + ")");
+    return new Uint8Array(await r.arrayBuffer());
+  }
+  function loadEsptool() {
+    if (window.esptoolJs) return Promise.resolve();
+    // esptool.js beside the page in a build; vendor/esptool.js in the source tree.
+    const one = src => new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = src;
+      sc.onload = () => window.esptoolJs ? res() : rej(new Error("esptool.js did not load"));
+      sc.onerror = () => { sc.remove(); rej(new Error("esptool.js is missing from this build")); };
+      document.head.appendChild(sc);
+    });
+    return one("esptool.js").catch(() => one("vendor/esptool.js"));
+  }
+  const hex = n => "0x" + Number(n).toString(16);
+  async function sha256Hex(u8) {
+    const d = await crypto.subtle.digest("SHA-256", u8);
+    return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+  }
+  async function openFlasher() {
+    if (!unlocked()) { note("Sign in and activate your field kit first"); return GV.ui.field(); }
+    closeFlasher();
+    const wrap = document.createElement("div");
+    wrap.className = "gvf-flash"; wrap.id = "gvfFlash";
+    wrap.setAttribute("role", "dialog"); wrap.setAttribute("aria-label", "Flash firmware");
+    wrap.innerHTML = `<div class="gvf-fin"><header><h2>Flash firmware</h2><button class="gv-btn gv-btn-ghost" data-x="close">Close</button></header>` +
+      `<p class="gv-src">Write the Green Vision firmware to a kit board over USB: a new board, or one that needs the latest version. Calibration and pairing stored on the board are kept unless you choose to erase everything.</p>` +
+      `<div id="gvfMods" class="gvf-mods"><p class="gv-src">Loading the firmware list…</p></div>` +
+      `<div id="gvfHow"></div>` +
+      `<label style="display:flex;gap:8px;align-items:center;font-size:12.5px;margin:6px 0"><input type="checkbox" id="gvfErase"> Erase everything first (also clears this board's calibration, pairing, Wi-Fi and key)</label>` +
+      `<div class="gv-onrow" style="margin-top:10px"><button class="gv-btn gv-btn-primary" data-x="go" disabled>Connect the board and flash</button></div>` +
+      `<div class="gvf-bar"><i id="gvfBar"></i></div><div class="gv-src" id="gvfStat">Choose a module.</div>` +
+      `<div class="gvf-log" id="gvfLog" hidden></div>` +
+      `<p class="gv-fine" style="margin-top:14px">Flashing uses esptool-js 0.7.1 by Espressif (Apache License 2.0), bundled with the app. Each file is checked against the SHA-256 in the firmware list before it is written.</p></div>`;
+    document.body.appendChild(wrap);
+    FL = { wrap, man: null, mod: null, busy: false };
+    const $f = sel => wrap.querySelector(sel);
+    wrap.querySelector('[data-x="close"]').onclick = () => { if (!FL || !FL.busy) closeFlasher(); };
+    wrap.querySelector('[data-x="go"]').onclick = () => runFlash();
+    wrap.addEventListener("keydown", ev => { if (ev.key === "Escape" && FL && !FL.busy) closeFlasher(); });
+    if (!navigator.serial) { $f("#gvfMods").innerHTML = `<p class="gv-src">${esc(serialBlocker() || "This browser cannot talk to USB devices.")}</p>`; return; }
+    const blk = serialBlocker();
+    try {
+      const man = JSON.parse(new TextDecoder().decode(await loadFw("manifest.json")));
+      FL.man = man;
+      const mods = Object.entries(man.modules || {});
+      $f("#gvfMods").innerHTML = mods.map(([k, m]) =>
+        `<div class="gvf-mod" data-mod="${esc(k)}" tabindex="0"><b>${esc(m.label)}</b><span>Firmware ${esc(m.version)} · ${esc(m.chip)} · ${Math.round(m.parts.reduce((a, p) => a + p.size, 0) / 1024)} KB</span></div>`).join("") ||
+        `<p class="gv-src">This build has no firmware files.</p>`;
+      wrap.querySelectorAll(".gvf-mod").forEach(el => {
+        el.onclick = el.onkeydown = ev => {
+          if (ev.type === "keydown" && ev.key !== "Enter" && ev.key !== " ") return;
+          if (FL.busy) return;
+          FL.mod = el.dataset.mod;
+          wrap.querySelectorAll(".gvf-mod").forEach(x => x.classList.toggle("on", x === el));
+          $f("#gvfHow").innerHTML = howTo(man.modules[FL.mod]);
+          wrap.querySelector('[data-x="go"]').disabled = !!blk;
+          $f("#gvfStat").textContent = blk || "Ready.";
+        };
+      });
+    } catch (e) {
+      $f("#gvfMods").innerHTML = `<p class="gv-src">Could not read the firmware list: ${esc(e.message || e)}.</p>`;
+    }
+  }
+  function howTo(m) {
+    const c3 = m.chip !== "ESP32";
+    return `<ol class="gvf-steps">` +
+      `<li>Plug the ${esc(m.label.replace(/ \(.*\)$/, ""))} into this computer with a USB cable that carries data. Unplug the other kit boards, so the right one is picked.</li>` +
+      (c3 ? `<li>The ESP32-C3 usually enters flashing mode by itself. If connecting fails: hold its <b>BOOT</b> button, tap <b>RESET</b>, let go of BOOT, then press the button below again.</li>`
+          : `<li>The Hub enters flashing mode by itself. If connecting fails, hold its <b>BOOT</b> button while you press the button below, and let go once the log shows it is connected.</li>`) +
+      `<li>Do not unplug it until this page says it is done (about a minute). It restarts with the new firmware.</li></ol>`;
+  }
+  function closeFlasher() { const w = document.getElementById("gvfFlash"); if (w) w.remove(); FL = null; }
+  async function runFlash() {
+    if (!FL || FL.busy || !FL.mod || !FL.man) return;
+    const wrap = FL.wrap, $f = sel => wrap.querySelector(sel);
+    const m = FL.man.modules[FL.mod], erase = $f("#gvfErase").checked;
+    const log = $f("#gvfLog"), stat = $f("#gvfStat"), bar = $f("#gvfBar"), go = wrap.querySelector('[data-x="go"]');
+    const say = t => { stat.textContent = t; };
+    const line = t => { log.hidden = false; log.textContent += t + "\n"; log.scrollTop = log.scrollHeight; };
+    FL.busy = true; go.disabled = true; log.textContent = ""; bar.style.width = "0";
+    let transport = null;
+    try {
+      say("Reading the firmware files…");
+      const parts = [];
+      for (const p of m.parts) {
+        const data = await loadFw(FL.mod + "/" + p.file);
+        if (data.length !== p.size || await sha256Hex(data) !== p.sha256) throw new Error(p.file + " does not match the firmware list; it was not written");
+        parts.push({ data, address: p.offset, name: p.file });
+        line("checked " + p.file + " (" + data.length + " bytes) for " + hex(p.offset));
+      }
+      await loadEsptool();
+      if (F.connected) { line("closing the Field kit tab's connection to the Hub"); await disconnect(); }
+      say("Choose the board…");
+      const filters = m.chip === "ESP32" ? [{ usbVendorId: 0x1a86 }, { usbVendorId: 0x10c4 }] : [{ usbVendorId: 0x303a }, { usbVendorId: 0x1a86 }];
+      let port;
+      try { port = await navigator.serial.requestPort({ filters }); }
+      catch (e) { throw new Error(e && e.name === "NotFoundError" ? "No " + m.chip + " board found on USB. Check the cable carries data, and for the C3 try the BOOT + RESET steps." : (e.message || e)); }
+      const E = window.esptoolJs;
+      transport = new E.Transport(port, false);
+      const terminal = { clean() {}, writeLine: t => line(t), write: t => { log.hidden = false; log.textContent += t; } };
+      const loader = new E.ESPLoader({ transport, baudrate: 460800, terminal });
+      say("Connecting…");
+      const desc = await loader.main();
+      const chip = loader.chip && loader.chip.CHIP_NAME;
+      line("connected: " + desc);
+      if (chip !== m.chip) throw new Error("This board is an " + chip + ", but " + m.label + " firmware is for an " + m.chip + ". Nothing was written.");
+      if (erase) { say("Erasing the whole flash…"); await loader.eraseFlash(); line("flash erased"); }
+      const total = parts.reduce((a, p) => a + p.data.length, 0);
+      const before = i => parts.slice(0, i).reduce((a, p) => a + p.data.length, 0);
+      say("Writing…");
+      await loader.writeFlash({
+        fileArray: parts.map(p => ({ data: p.data, address: p.address })),
+        flashMode: "keep", flashFreq: "keep", flashSize: "keep", eraseAll: false, compress: true,
+        reportProgress: (i, written, size) => {
+          const done = before(i) + (size ? written / size * parts[i].data.length : 0);
+          bar.style.width = Math.min(100, done / total * 100).toFixed(1) + "%";
+          say("Writing " + parts[i].name + "… " + Math.round(done / total * 100) + "%");
+        }
+      });
+      bar.style.width = "100%";
+      say("Restarting the board…");
+      await loader.after("hard_reset");
+      try { await transport.disconnect(); } catch (e) {}
+      transport = null;
+      say("Done: " + m.label + " now runs firmware " + m.version + "." + (FL.mod === "hub" ? " Connect it again from the Field kit tab." : " It pairs with the Hub on its next report."));
+      line("done");
+      toast(m.label + " flashed with firmware " + m.version);
+    } catch (e) {
+      say("Not flashed: " + ((e && e.message) || e));
+      line("error: " + ((e && e.message) || e));
+      if (transport) { try { await transport.disconnect(); } catch (x) {} }
+    } finally {
+      if (FL) { FL.busy = false; go.disabled = false; }
+    }
+  }
+
+  let tickT = 0;
+  function tick() {
+    onAuth();
+    if (!unlocked()) return;
+    pollLan();
+    pullCloud(false);
+  }
+  function init() {
+    hookReport(); onAuth(); markSoon();
+    clearInterval(tickT); tickT = setInterval(tick, 15000);
+    setTimeout(tick, 3000);
+  }
 
   return { draw, init, ingestLine, ingest, connect, disconnect, send, demo, clearDemo, measuredAt, nearby,
-           reportSection, state: F, _db: db };
+           reportSection, areaBlock, compactionAt, accountBlock, activate, checkKit, unlocked, onAuth,
+           openFlasher, closeFlasher, pollLan, pullCloud, rememberLan, METRIC,
+           setLayer: k => { F.show = k || null; markSoon(); repaintSoon(); },
+           state: F, _db: db, _lan: LAN };
 })();
 
 GV.ui = {

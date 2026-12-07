@@ -65,3 +65,7 @@ server/node_modules/
 
 # temporary build output of scripts/make_patch.py
 dist_patch/
+
+# Field-kit activation codes (scripts/make_kit_codes.js). The plain codes are
+# secrets: they go in the box with each kit, never in git.
+kit-codes/
