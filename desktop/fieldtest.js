@@ -48,7 +48,7 @@ const CODE = "ABCD2345EFGH6789", LAN_TOKEN = "0123456789abcdef0123456789abcdef";
 const P = [23.0300, 72.5800];
 
 /* The API, as far as the kit uses it. */
-const api = { activated: false };
+const api = { activated: false, oldServer: false };
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GV-Token");
@@ -64,6 +64,7 @@ const apiServer = http.createServer((req, res) => {
     if (!/^Bearer tok-/.test(who)) return sendJ(res, 401, { error: "sign in first" });
     const mine = who === "Bearer tok-a";
     if (u.pathname === "/field/status") return sendJ(res, 200, { ok: true, activated: mine && api.activated, kit: mine && api.activated ? "kit-007" : null, since: Date.now() });
+    if (api.oldServer && u.pathname.startsWith("/field/")) return sendJ(res, 404, { error: "not found", path: u.pathname });
     if (u.pathname === "/field/activate" && req.method === "POST") {
       const c = String((JSON.parse(body || "{}").code) || "");
       if (c !== CODE) return sendJ(res, 404, { error: "that code is not valid" });
@@ -159,6 +160,13 @@ app.whenReady().then(async () => {
     await js(`(() => { document.getElementById("gvfCode").value = "GV-ABCD-2345-EFGH-0000"; document.querySelector('[data-f="activate"]').click(); })()`); await sleep(700);
     let msg = await js(`(document.getElementById("gvfCodeMsg") || {}).textContent || ""`);
     check("a wrong code is refused with a reason", /not valid/i.test(msg), msg);
+    // A Worker that predates the kit answers every /field route with a bare "not found":
+    // the code must not be called invalid then.
+    api.oldServer = true;
+    await js(`(() => { const i = document.getElementById("gvfCode"); if (i) i.value = "gv-abcd-2345-efgh-6789"; const b = document.querySelector('[data-f="activate"]'); if (b) b.click(); })()`); await sleep(700);
+    msg = await js(`(document.getElementById("gvfCodeMsg") || {}).textContent || ""`);
+    check("a server without the kit routes is not reported as a bad code", /not been updated/i.test(msg) && !/not valid/i.test(msg), msg);
+    api.oldServer = false;
     await js(`(() => { document.getElementById("gvfCode").value = "gv-abcd-2345-efgh-6789"; document.querySelector('[data-f="activate"]').click(); })()`); await sleep(900);
     check("the kit's code activates it (lower case and dashes are fine)", await js(`GV.field.unlocked()`));
     await sleep(300);

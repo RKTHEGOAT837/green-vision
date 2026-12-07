@@ -13883,6 +13883,7 @@ GV.field = (() => {
       setKit({ activated: true, kit: r.j.kit || null, since: Date.now() });
       return { ok: true, msg: "Field kit activated" + (r.j.kit ? " (" + r.j.kit + ")" : "") + ". It is linked to " + acct() + " and works whenever you are signed in to this account." };
     }
+    if (r.status === 404 && r.j && r.j.path) return { ok: false, msg: "The Green Vision server has not been updated for field kits yet, so codes cannot be checked. Try again later; your code is still unused." };
     if (r.status === 404) return { ok: false, msg: "That code is not valid. Check it against the card: the letters I, L and O and the digits 0 and 1 are never used." };
     if (r.status === 409) return { ok: false, msg: "That code has already activated a kit on another Green Vision account. A code works for one account only." };
     if (r.status === 400) return { ok: false, msg: (r.j && r.j.error) || "The server did not accept that code." };
