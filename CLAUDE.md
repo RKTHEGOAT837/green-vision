@@ -160,6 +160,8 @@ Measured on the owner's laptop in 1.6.2:
 
 Patches apply on the next start (download) and the start after (promote). 1.6.1+ `patch.js` never stages an older version.
 
+From 1.6.3, the first start of a new installer sets aside any patch made for the previous app and records its number as a floor (`adoptInstaller` in `desktop/patch.js`): that patch, or an older one, is never applied again. So after an installer release, a studio patch must be built from that installer's studio and numbered above every patch published before it.
+
 ### 2. Engine or shell change: installer
 
 1. Bump `desktop/package.json`.

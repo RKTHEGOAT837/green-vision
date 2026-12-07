@@ -78,6 +78,46 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const NET_TIMEOUT_MS = 20000;
 
 function dir() { return path.join(app.getPath("userData"), "patch"); }
+
+/* Patch versions compare as numbers, part by part ("1.9.10" > "1.9.9"). */
+function newer(a, b) {
+  const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  }
+  return false;
+}
+
+/* A NEW INSTALLER BRINGS A NEWER STUDIO THAN ANY PATCH MADE FOR THE OLD ONE.
+
+   Found testing 1.6.3 on 2026-12-07: the copy had patch 1.9.30 active from
+   1.6.2, and after installing 1.6.3 it kept loading 1.9.30 - so the new
+   installer's studio (the whole field kit) never appeared, on exactly the
+   machines that had been keeping up to date. Patches are made from the
+   studio of the app they were published for; once a different app version
+   starts, the one it shipped with wins.
+
+   So on the first start of a different app version, an active or staged
+   patch is set aside, and its version becomes a floor: the patch check will
+   not fetch that patch, or an older one, again. A patch published later
+   (a higher number, made from this installer's studio) still applies.
+   Runs before promoteStaged and studioDir, and is a no-op on every start
+   after the first. */
+function adoptInstaller(log = () => {}) {
+  let appV = "";
+  try { appV = app.getVersion(); } catch (e) { return; }
+  const st = readState();
+  if (!appV || st.app === appV) return;
+  const vs = [st.floor, st.active && st.active.version, st.staged && st.staged.version].filter(Boolean);
+  const floor = vs.reduce((m, v) => (!m || newer(v, m) ? v : m), "");
+  if (st.active || st.staged) {
+    log("app is now " + appV + (st.app ? " (was " + st.app + ")" : "") + ": using its own studio; " +
+        "patch " + ((st.active && st.active.version) || (st.staged && st.staged.version)) +
+        " was made for the previous app and is set aside");
+  }
+  writeState({ ...st, app: appV, floor: floor || null, active: null, staged: null, failures: 0,
+               previous: st.active || st.previous || null }, log);
+}
 function statePath() { return path.join(dir(), "state.json"); }
 
 function readState() {
@@ -155,6 +195,7 @@ function studioDir(shippedDir, log = () => {}) {
     log("patch channel disabled by --gv-no-patch");
     return shippedDir;
   }
+  adoptInstaller(log);
   const st = readState();
   if (!st.active || !st.active.version) return shippedDir;
 
@@ -249,14 +290,9 @@ async function check(version, log = () => {}) {
     /* Never stage an OLDER studio than the one running. "Different" was
        treated as "newer": a copy given 1.9.20 directly staged the published
        1.9.18 on its next start and would have downgraded itself. */
-    const newer = (a, b) => {
-      const x = String(a).split(".").map(Number), y = String(b).split(".").map(Number);
-      for (let i = 0; i < Math.max(x.length, y.length); i++) {
-        if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-      }
-      return false;
-    };
     if (st.active && st.active.version && !newer(pt.version, st.active.version)) return null;
+    // Nor one made for an earlier app than this one (see adoptInstaller).
+    if (st.floor && !newer(pt.version, st.floor)) return null;
     if (st.staged && st.staged.version === pt.version) return null;     // already waiting
     if (st.rolledBack && st.rolledBack.version === pt.version) {
       log("patch " + pt.version + " was rolled back here before — not retrying it");
@@ -298,13 +334,14 @@ async function check(version, log = () => {}) {
    patch downloaded during the previous session becomes the active one
    exactly once and only between runs. */
 function promoteStaged(log = () => {}) {
+  adoptInstaller(log);
   const st = readState();
   if (!st.staged || !st.staged.version) return;
   const idx = path.join(dir(), st.staged.version, "index.html");
   if (!fs.existsSync(idx)) { writeState({ ...st, staged: null }); return; }
 
   const old = st.active;
-  writeState({ active: st.staged, staged: null, failures: 0,
+  writeState({ ...st, active: st.staged, staged: null, failures: 0,
                rolledBack: st.rolledBack || null, previous: old || null });
   log("studio patch " + st.staged.version + " is now active");
 
