@@ -260,14 +260,19 @@ function revokedBody(acct) {
    address is verified by clicking a link, which suits an account that is
    already just a Gmail address. Free tier is 300 messages a day, well past
    what sign-in links and invitations use. */
-async function sendMail({ to, subject, html: body, text }) {
+async function sendMail({ to, subject, html: body, text, reply }) {
+  /* `reply` is for mail that goes TO the support inbox on someone else's
+     behalf (a shop order): pressing Reply there should answer the customer,
+     not loop back into the inbox it came from. Everything else keeps the
+     support address. */
+  const rt = reply && reply.email ? reply : { email: replyTo(), name: SENDER_NAME };
   if (ENV.BREVO_KEY) {
     const r = await fetch("https://api.brevo.com/v3/smtp/email", {
       method: "POST",
       headers: { "api-key": ENV.BREVO_KEY, "content-type": "application/json" },
       body: JSON.stringify({
         sender: { email: SENDER, name: SENDER_NAME },
-        replyTo: { email: replyTo(), name: SENDER_NAME },
+        replyTo: rt,
         to: [{ email: to }], subject, htmlContent: body, textContent: text
       })
     });
@@ -280,7 +285,7 @@ async function sendMail({ to, subject, html: body, text }) {
       headers: { Authorization: "Bearer " + ENV.RESEND_KEY,
                  "content-type": "application/json" },
       body: JSON.stringify({ from: SENDER_NAME + " <" + SENDER + ">",
-                             reply_to: replyTo(),
+                             reply_to: rt.email,
                              to: [to], subject, html: body, text })
     });
     if (!r.ok) throw new Error("Resend " + r.status + " " + (await r.text()).slice(0, 200));
@@ -696,6 +701,144 @@ async function fieldSapling(dev) {
    arguments, not from a process, and the routes below read them as plain
    names - so they are put here once rather than threaded through every
    function that needs one. */
+/* ---------- the field-kit shop ----------
+
+   The shop page (green-vision-releases/shop/) takes no payment at all: it
+   collects who wants what and how to reach them, and this route mails that
+   to the support inbox so the team can follow up. Nothing here touches a
+   card or a bank: there is no field for one, and any extra field in the
+   body is ignored rather than stored or forwarded.
+
+   It is a public form that sends mail, so it is limited three ways before a
+   message goes out: per sender IP (kept only as a hash), per customer
+   address, and in total per day, because Brevo's free 300 a day is shared
+   with sign-in links and a flood of fake orders must not lock people out. */
+const SHOP_ITEMS = {
+  kit:   "Complete field kit (Hub, Field Node, Sapling Tag A, Sapling Tag B, Penetrometer, carry case)",
+  hub:   "Hub",
+  node:  "Field Node",
+  tag_a: "Sapling Tag A",
+  tag_b: "Sapling Tag B",
+  pen:   "Penetrometer"
+};
+const SHOP_LIMITS = { perIp10m: 3, perIpDay: 10, perEmailHour: 3, perDay: 60, maxQty: 50 };
+
+async function sha256hex(s) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+// One line of plain text: control characters (newlines included) become spaces.
+const shopLine = (v, max) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max + 1);
+
+async function hitLimit(key, windowMs, max) {
+  const now = Date.now();
+  const hits = ((await get(key)) || []).filter(t => now - t < windowMs);
+  if (hits.length >= max) return true;
+  await set(key, [...hits, now]);
+  return false;
+}
+
+async function shopOrder(req, body) {
+  const bad = msg => json(400, { error: msg });
+  const name = shopLine(body.name, 100);
+  const email = shopLine(body.email, 254).toLowerCase();
+  const phone = shopLine(body.phone, 30);
+  const address = String(body.address == null ? "" : body.address).replace(/\r/g, "").trim();
+  const city = shopLine(body.city, 80);
+  const state = shopLine(body.state, 80);
+  const pin = shopLine(body.pin, 12);
+  const note = String(body.note == null ? "" : body.note).replace(/\r/g, "").trim();
+  const test = body.test === true;
+
+  if (name.length < 2 || name.length > 100) return bad("Please give your name.");
+  if (!isEmail(email) || email.length > 254 || email.split("@")[0].length > 64)
+    return bad("Please give a valid email address.");
+  const digits = phone.replace(/[\s\-().]/g, "");
+  if (!/^\+?\d{7,15}$/.test(digits)) return bad("Please give a phone number (7 to 15 digits).");
+  if (address.length < 5 || address.length > 400) return bad("Please give your delivery address.");
+  if (city.length < 2 || city.length > 80) return bad("Please give your city.");
+  if (state.length < 2 || state.length > 80) return bad("Please give your state.");
+  if (!/^[A-Za-z0-9 \-]{3,10}$/.test(pin)) return bad("Please give your PIN / postal code.");
+  if (note.length > 1000) return bad("The note is too long (1,000 characters at most).");
+
+  if (!Array.isArray(body.items) || !body.items.length || body.items.length > 12)
+    return bad("Choose at least one item.");
+  const qty = {};
+  for (const it of body.items) {
+    const sku = String((it && it.sku) || "");
+    const q = Number(it && it.qty);
+    if (!SHOP_ITEMS[sku]) return bad("Unknown item: " + sku.slice(0, 20));
+    if (!Number.isInteger(q) || q < 1 || q > SHOP_LIMITS.maxQty)
+      return bad("Quantity must be a whole number from 1 to " + SHOP_LIMITS.maxQty + ".");
+    qty[sku] = Math.min((qty[sku] || 0) + q, SHOP_LIMITS.maxQty);
+  }
+  const lines = Object.keys(SHOP_ITEMS).filter(k => qty[k]).map(k => ({ sku: k, name: SHOP_ITEMS[k], qty: qty[k] }));
+
+  /* A hidden field people never see. A bot that fills every input gets a
+     normal-looking answer and nothing is sent. */
+  if (String(body.website || "").trim()) return json(200, { ok: true, order: "GV-" + Date.now().toString(36).toUpperCase() });
+
+  const ip = req.headers.get("cf-connecting-ip") || "unknown";
+  const ipKey = await sha256hex("gvshop:" + ip);
+  const day = new Date().toISOString().slice(0, 10);
+  const busy = () => json(429, { error: "Too many orders from here just now. Please wait a few minutes, or write to " + replyTo() + "." });
+  if (await hitLimit("rlshop:ip10:" + ipKey, 600000, SHOP_LIMITS.perIp10m)) return busy();
+  if (await hitLimit("rlshop:ipd:" + ipKey, 86400000, SHOP_LIMITS.perIpDay)) return busy();
+  if (await hitLimit("rlshop:em:" + email, 3600000, SHOP_LIMITS.perEmailHour)) return busy();
+  const daily = (await get("rlshop:day:" + day)) || 0;
+  if (daily >= SHOP_LIMITS.perDay)
+    return json(503, { error: "The shop has had a lot of orders today. Please write to " + replyTo() + " instead." });
+  await set("rlshop:day:" + day, daily + 1);
+
+  const rnd = new Uint8Array(3); crypto.getRandomValues(rnd);
+  const id = "GV-" + day.replace(/-/g, "").slice(2) + "-" + [...rnd].map(b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  const order = { id, at: Date.now(), test, name, email, phone, address, city, state, pin, note, items: lines };
+  await set("order:" + id, order);
+  const idx = (await get("idx:orders")) || [];
+  await set("idx:orders", [...idx, id].slice(-500));
+
+  const T = test ? "TEST — " : "";
+  const count = lines.reduce((a, l) => a + l.qty, 0);
+  const itemText = lines.map(l => "  " + l.qty + " × " + l.name).join("\n");
+  const fullAddr = address + "\n" + city + ", " + state + " " + pin;
+  const text = [
+    (test ? "*** TEST ORDER: placed to check the shop. Do not fulfil. ***\n\n" : "") +
+    "New field-kit order " + id + " from the website shop.", "",
+    "Items:", itemText, "",
+    "Name:    " + name,
+    "Email:   " + email,
+    "Phone:   " + phone,
+    "Address:", fullAddr, "",
+    "Note:", note || "(none)", "",
+    "No payment was taken: the shop only collects contact details. Reply to this email to answer the customer.",
+    "Placed " + new Date(order.at).toUTCString()
+  ].join("\n");
+  const row = (k, v) => `<tr><td style="padding:3px 12px 3px 0;font-size:13px;color:#5c7168;vertical-align:top;white-space:nowrap;">${k}</td><td style="padding:3px 0;font-size:14px;color:#0f2a22;">${v}</td></tr>`;
+  const html = SHELL(
+    `<tr><td style="padding:0 28px 18px;">
+      ${test ? `<p style="margin:0 0 12px;padding:10px 12px;background:#fdf6e3;border:1px solid #e8d9a8;border-radius:10px;font-size:13px;color:#8a6d1f;"><b>TEST ORDER</b>: placed to check the shop. Do not fulfil.</p>` : ""}
+      <p style="margin:0 0 12px;font-size:15px;color:#0f2a22;">New field-kit order <b>${esc(id)}</b></p>
+      <p style="margin:0 0 6px;font-size:12px;font-weight:700;color:#0f2a22;">Items (${count})</p>
+      <ul style="margin:0 0 14px;padding-left:18px;font-size:14px;color:#33473f;">${lines.map(l => `<li>${l.qty} × ${esc(l.name)}</li>`).join("")}</ul>
+      <table role="presentation" cellpadding="0" cellspacing="0">
+        ${row("Name", esc(name))}${row("Email", esc(email))}${row("Phone", esc(phone))}
+        ${row("Address", esc(fullAddr).replace(/\n/g, "<br>"))}
+        ${row("Note", esc(note || "(none)").replace(/\n/g, "<br>"))}
+      </table>
+      <p style="margin:14px 0 0;font-size:12px;color:#5c7168;">No payment was taken: the shop only collects contact details. Reply to this email to answer the customer.</p></td></tr>`,
+    T + "Order " + id + " from " + name);
+  try {
+    await sendMail({ to: replyTo(), subject: T + "Field-kit order " + id + " — " + name + " (" + count + " item" + (count === 1 ? "" : "s") + ")",
+                     text, html, reply: { email, name } });
+  } catch (e) {
+    order.mail_error = String(e.message || e).slice(0, 200);
+    await set("order:" + id, order);
+    if (e.code === "NO_MAILER") return json(503, { error: "Orders cannot be sent right now. Please write to " + replyTo() + "." });
+    return json(502, { error: "Your order was saved but the notification could not be sent. Please also write to " + replyTo() + " quoting " + id + "." , order: id });
+  }
+  return json(200, { ok: true, order: id, test });
+}
+
 async function handle(req) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
@@ -1847,6 +1990,9 @@ async function handle(req) {
       }
       return json(200, { ok: true, sent_to: replyTo() });
     }
+
+    /* ---------- field-kit shop order (public, no payment) ---------- */
+    if (method === "POST" && path === "/shop/order") return shopOrder(req, body);
 
     /* ---------- invite a colleague (key-gated) ---------- */
     if (method === "POST" && path === "/invite") {
