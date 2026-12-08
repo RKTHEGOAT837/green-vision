@@ -13326,8 +13326,11 @@ function gvAppVersion() {
       const was = gvFlagGet("version.seen", "");
       if (v) gvFlagSet("version.seen", v);
 
-      if (!gvWelcomeSeen()) { setTimeout(gvWelcome, 700); return; }
-      if (v && was && was !== v) setTimeout(() => gvWhatsNew(v, was), 700);
+      if (!gvWelcomeSeen()) { gvFlagSet("news.studiotabs", true); setTimeout(gvWelcome, 700); return; }
+      if (v && was && was !== v) { gvFlagSet("news.studiotabs", true); setTimeout(() => gvWhatsNew(v, was), 700); return; }
+      // Desktop only: the web edition introduces itself on every first visit
+      // and has no installed copy that could have been "updated".
+      if (v && !gvFlagGet("news.studiotabs", false)) setTimeout(gvStudioTabsNews, 700);
     } catch (e) {}
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", open);
@@ -13347,12 +13350,13 @@ function gvAppVersion() {
    Also on `gvIntro` in the console, which is how these get tested. */
 window.gvIntro = {
   welcome: () => gvWelcome({ replay: true }),
+  studioNews: () => gvStudioTabsNews(),
   /* Both arguments are optional, so a demo can show any release's notes:
      gvIntro.whatsNew("1.4.2", "1.4.1") */
   whatsNew: (v, from) => gvWhatsNew(v || gvAppVersion() || "this build",
                                     from === undefined ? gvFlagGet("version.seen", "") : from),
   reset() {
-    ["welcome.v1", "version.seen"].forEach(k => { try { localStorage.removeItem("gv." + k); } catch (e) {} });
+    ["welcome.v1", "version.seen", "news.studiotabs"].forEach(k => { try { localStorage.removeItem("gv." + k); } catch (e) {} });
     try { localStorage.removeItem("gv.tourDone"); } catch (e) {}
     return "welcome, what's new and the walkthrough all forgotten";
   }
@@ -13391,6 +13395,17 @@ function gvWelcome(opts) {
         climate and pollution, a costed bill of quantities, a design review against the brief for what you chose to build,
         and a 3D view of the real street.</p>
 
+      <h5 class="gv-h5">Measure it on site</h5>
+      <p>The Green Vision field kit puts sensors on the ground: soil wetness, dust, heat
+        stress and soil compaction, reporting to a Hub over the air. Connect the Hub by USB
+        or Wi-Fi in the <b>Field kit</b> tab, and its readings sit beside the satellite
+        estimates, labelled as measured on site.</p>
+
+      <h5 class="gv-h5">Finding your way</h5>
+      <p>Four tabs along the top: <b>Area</b> for the 100 km&sup2; report, <b>Traffic</b>,
+        <b>Studio</b> for your design, and <b>Field kit</b>. Cost, Review, History and
+        Library are inside Studio, in the row of views under its tab.</p>
+
       <h5 class="gv-h5">Who it is for</h5>
       <p>Municipal engineers, ward officers and planners deciding where a planting budget
         goes. It works just as well for NGOs, resident groups, schools and campuses doing
@@ -13426,6 +13441,32 @@ function gvWelcome(opts) {
      handler for markup built in here has to be attached from in here. */
   const x = document.getElementById("gvWelcomeClose");
   if (x) x.addEventListener("click", () => closeSheet());
+}
+
+/* A studio update moved things, and somebody who already knows the app
+   would otherwise find four tabs gone with no word. Shown once, to people
+   who had already been welcomed; a first run gets the welcome instead,
+   which describes the new layout. */
+function gvStudioTabsNews() {
+  gvFlagSet("news.studiotabs", true);
+  sheet("Green Vision has been updated", `
+    <div class="gv-welcome">
+      <p class="gv-wlede">A tidier workspace, and an update notice you can see.</p>
+      <div class="gv-news">
+        <div class="gv-newsrow"><b>Four tabs along the top</b><span>Area, Traffic, Studio and Field kit. Cost, Review, History and Library now live inside Studio, in the row of views under its tab. Nothing was removed.</span></div>
+        <div class="gv-newsrow"><b>Back, email and reset layout</b><span>These moved into the &middot;&middot;&middot; menu in the panel header.</span></div>
+        <div class="gv-newsrow"><b>More map on screen</b><span>The side panel is narrower and never covers more than about two thirds of the window.</span></div>
+        <div class="gv-newsrow"><b>Updates tell you</b><span>When a new version has downloaded, Green Vision now says so and offers to close, so it starts next time.</span></div>
+      </div>
+      <div class="gv-onrow" style="margin-top:16px;justify-content:flex-end;gap:8px">
+        <button class="gv-btn gv-btn-ghost" id="gvStNewsTour" type="button">Take the tour</button>
+        <button class="gv-btn gv-btn-primary" id="gvStNewsClose" type="button">Close</button>
+      </div>
+    </div>`);
+  const x = document.getElementById("gvStNewsClose");
+  if (x) x.addEventListener("click", () => closeSheet());
+  const t = document.getElementById("gvStNewsTour");
+  if (t) t.addEventListener("click", () => { closeSheet(); try { window.gvTour && gvTour.start(); } catch (e) {} });
 }
 
 /* ---------- what changed in this release ---------------------------------
@@ -25191,6 +25232,10 @@ else gvBootUI();
       body: "Designs that planners have <b>published</b> for everyone. Open one, learn from it, or copy it as the starting point for your own.",
       enter: () => dock("gallery") },
 
+    { sel: "#gvDock", title: "Field kit — measured on site",
+      body: "Connect the Green Vision <b>field kit</b>: a Hub plus sensors for soil wetness, dust, heat stress and soil compaction. Plug the Hub in over USB, or put it on Wi-Fi and its readings reach your account from anywhere. A light shows which modules are reporting, and kit readings appear beside the satellite estimates as <b>Measured on site</b>. You can also flash kit firmware from here.",
+      enter: () => dock("field") },
+
     { sel: "#gvaPanel", title: "The assistant",
       body: "Ask in plain words: <b>\"which trees suit this site?\"</b>, <b>\"design a park here\"</b>, <b>\"what will it cost?\"</b> It answers only from measured data and can move the map and place things for you. Press <b>A</b> to open it.",
       enter: async () => { assistant(true); await sleep(400); },
@@ -25209,7 +25254,7 @@ else gvBootUI();
      closing "works offline" is true of the app, not of a browser tab. The
      three are folded into one step that says where they live. */
   if (!window.__GV_DESKTOP__) {
-    const drop = { "Your account": 1, "History": 1, "Library": 1 };
+    const drop = { "Your account": 1, "Studio › History": 1, "Studio › Library": 1 };
     for (let k = STEPS.length - 1; k >= 0; k--) if (drop[STEPS[k].title]) STEPS.splice(k, 1);
     const last = STEPS.length - 1;
     STEPS.splice(last, 0, {
