@@ -6696,6 +6696,23 @@ function openAuth() {
   }
   syncSignedInUi();
 
+  /* A studio update downloaded in the background.
+
+     The shell has always sent this, and nothing listened: an update was
+     fetched, hash-checked and staged with no word on screen, so people saw
+     the old studio and concluded the update had not reached them. The swap
+     still happens only between runs - this says so, and offers to close. */
+  D.on("patch-staged", p => {
+    const v = (p && p.version) || "";
+    sheet("Update ready" + (v ? " · studio " + v : ""),
+      (p && p.notes ? '<p>' + esc(p.notes) + '</p>' : "") +
+      '<p>It has been downloaded and checked. Close Green Vision and open it ' +
+      'again to start using it.</p>' +
+      '<p class="gv-fine">Your saved projects and your account are not affected.</p>' +
+      '<button class="gv-btn gv-btn-primary" style="display:block;width:100%;margin-top:12px" ' +
+      'onclick="window.close()">Close Green Vision now</button>');
+  });
+
   D.on("signed-in", u => {
     GV.auth.user = {
       email: u.email,
