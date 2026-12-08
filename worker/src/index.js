@@ -1864,14 +1864,26 @@ async function handle(req) {
       if (!subject) return json(400, { error: "no subject" });
       if (!intro) return json(400, { error: "no intro" });
 
+      /* `only`: send to these accounts and nobody else. An announcement for a
+         few people used to be impossible here - the one button mailed every
+         account. Only addresses that ARE accounts can be named, so this can
+         never be turned into a way to mail strangers from our sender. */
+      const only = Array.isArray(body.only)
+        ? new Set(body.only.map(e => String(e || "").trim().toLowerCase()).filter(Boolean).slice(0, 200))
+        : null;
+      if (only && !only.size) return json(400, { error: "only is empty" });
+
       const idx = (await get("idx:accounts")) || [];
       const targets = [];
       for (const email of idx) {
+        if (only && !only.has(String(email).toLowerCase())) continue;
         const a = await get("acct:" + email);
         if (!a) continue;
         if (a.revoked) continue;                 // never chase a revoked account
         targets.push({ email, name: (a.profile || {}).name || null });
       }
+      const notAccounts = only
+        ? [...only].filter(e => !idx.some(x => String(x).toLowerCase() === e)) : [];
       if (!targets.length) return json(200, { ok: true, sent: 0, note: "no accounts" });
 
       const results = [];
@@ -1894,7 +1906,9 @@ async function handle(req) {
         ok: true,
         dry_run: dry,
         accounts: idx.length,
-        skipped_revoked: idx.length - targets.length,
+        skipped_revoked: only ? undefined : idx.length - targets.length,
+        only: only ? only.size : undefined,
+        not_accounts: only ? notAccounts : undefined,
         sent: results.filter(r => r.status === "sent").length,
         failed: results.filter(r => r.status === "failed").length,
         results
