@@ -29,6 +29,15 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const fs = require("fs");
+
+/* Run with its output piped (`| tail`, a timeout, a session that stopped
+   reading) and the pipe can close mid-run. Electron then reports the EPIPE
+   from console.log as an uncaught exception in a modal box on the desktop,
+   which reads like the app itself crashed. A closed pipe only means nobody
+   is reading any more: ignore it. */
+for (const s of [process.stdout, process.stderr]) {
+  s.on("error", e => { if (!e || e.code !== "EPIPE") throw e; });
+}
 const os = require("os");
 const http = require("http");
 const { allowFieldKitSerial, registerFirmwareIpc } = require("./fieldkit");
