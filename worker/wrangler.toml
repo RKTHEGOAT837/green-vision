@@ -66,3 +66,8 @@ database_id   = "e54e8cc0-58a6-4da8-8c60-04d28b08c23c"
 #   ADMIN_USER, ADMIN_PASS  the old admin password, being retired
 # The admin list itself is in D1 (kv key admin:list), managed on the admin
 # page by owners, so the addresses are not published with this file.
+
+# Push alerts for the phone app (src/push.js): every 5 minutes, check each
+# account that has a phone registered and send new alerts.
+[triggers]
+crons = ["*/5 * * * *"]
