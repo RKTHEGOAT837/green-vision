@@ -1,0 +1,80 @@
+import type { ExpoConfig } from "expo/config";
+
+/* Green Vision for phones.
+
+   VERSIONS (see docs/RELEASING.md):
+   - `version` is what the stores show. Bump it for every store release.
+   - runtimeVersion follows it ("appVersion" policy), so an over-the-air
+     update only reaches builds of the same version: a JS change that needs
+     new native code must ship as a new store version, never as an update.
+   - Build numbers (Android versionCode, iOS buildNumber) are kept by EAS
+     ("appVersionSource": "remote" in eas.json) and go up on every build.
+
+   EAS_PROJECT_ID: paste the id `eas init` prints (it is public, not a
+   secret) once the project exists on the owner's Expo account. Until then
+   the app still builds and runs (local builds, the emulator); it just has
+   no update server and no Expo push token, and says so in Account. */
+const EAS_PROJECT_ID = "";
+const EXPO_OWNER = "";          // the Expo account or organisation name
+const projectId = process.env.EAS_PROJECT_ID || EAS_PROJECT_ID;
+
+const config: ExpoConfig = {
+  name: "Green Vision",
+  slug: "green-vision",
+  owner: process.env.EXPO_OWNER || EXPO_OWNER || undefined,
+  version: "1.0.0",
+  scheme: "greenvision",
+  orientation: "portrait",
+  icon: "./assets/icon.png",
+  userInterfaceStyle: "light",
+  backgroundColor: "#f4f8f6",
+  runtimeVersion: { policy: "appVersion" },
+  updates: projectId
+    ? { url: `https://u.expo.dev/${projectId}`, checkAutomatically: "ON_LOAD", fallbackToCacheTimeout: 0 }
+    : { enabled: false },
+  ios: {
+    bundleIdentifier: "in.greenvision.field",
+    supportsTablet: false,
+    infoPlist: {
+      ITSAppUsesNonExemptEncryption: false,
+      // The Hub serves readings on its own Wi-Fi over plain http (a private
+      // address), which is how this app shows Wi-Fi signal and queued readings.
+      NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
+      NSLocalNetworkUsageDescription:
+        "Green Vision reads your field kit's Hub directly when your phone is on the same Wi-Fi, to show its signal, queued readings and modules.",
+      UIBackgroundModes: ["remote-notification"]
+    }
+  },
+  android: {
+    package: "in.greenvision.field",
+    adaptiveIcon: {
+      backgroundColor: "#12b981",
+      foregroundImage: "./assets/android-icon-foreground.png",
+      backgroundImage: "./assets/android-icon-background.png",
+      monochromeImage: "./assets/android-icon-monochrome.png"
+    },
+    predictiveBackGestureEnabled: false,
+    permissions: ["android.permission.POST_NOTIFICATIONS"],
+    blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_FINE_LOCATION",
+      "android.permission.ACCESS_COARSE_LOCATION", "android.permission.CAMERA"],
+    // Firebase config for push on Android. The file is the owner's (never
+    // committed); EAS gets it as a file environment variable. See RELEASING.md.
+    googleServicesFile: process.env.GOOGLE_SERVICES_JSON || undefined
+  },
+  web: { favicon: "./assets/favicon.png" },
+  plugins: [
+    "expo-router",
+    "expo-secure-store",
+    ["expo-notifications", { icon: "./assets/notification-icon.png", color: "#0e9f6e", defaultChannel: "alerts" }],
+    ["expo-splash-screen", { image: "./assets/splash-icon.png", imageWidth: 160, backgroundColor: "#f4f8f6" }],
+    // Plain http to the Hub's private address on the local Wi-Fi (Android).
+    ["expo-build-properties", { android: { usesCleartextTraffic: true } }]
+  ],
+  experiments: { typedRoutes: false },
+  extra: {
+    apiBase: process.env.GV_API_BASE || "https://green-vision-api.greenvision-rk.workers.dev",
+    ...(projectId ? { eas: { projectId } } : {})
+  }
+};
+
+export default config;

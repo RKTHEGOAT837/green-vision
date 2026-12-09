@@ -1,0 +1,165 @@
+/* The kit's data for the signed-in account: activation, Hubs and readings
+   from the Worker's field routes (the ones the desktop's pullCloud uses),
+   plus whatever each Hub says about itself on the same Wi-Fi.
+
+   - /field/status       activated?
+   - /field/activate     redeem the code from the kit's box
+   - /field/latest?days  Hubs and readings (7 days first, then 1 day every
+                         minute while the app is open, merged)
+   - http://<lan_ip>/api/devices  the Hub's own view (signal, queue, modules)
+
+   Readings are cached on the phone so the last known state shows offline,
+   labelled with when it was fetched. */
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { AppState } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { api, lanDevices } from "./api";
+import { useAuth } from "./auth";
+import { demoKit } from "./demo";
+import { type Hub, type LanInfo, type Reading, mergeReadings } from "./kit";
+
+export interface KitStatus { known: boolean; activated: boolean; kit: string | null; since: number | null }
+
+interface KitCtx {
+  status: KitStatus;
+  hubs: Hub[];
+  readings: Reading[];
+  lan: Record<string, { at: number; info: LanInfo }>;
+  fetchedAt: number;          // last successful fetch from the account
+  error: string;
+  loading: boolean;
+  demo: boolean;
+  refresh: () => Promise<void>;
+  activate: (code: string) => Promise<{ ok: boolean; msg: string }>;
+}
+const Ctx = createContext<KitCtx | null>(null);
+export const useKit = () => useContext(Ctx)!;
+
+const cacheKey = (email: string) => "gv.kit:" + email;
+const POLL_MS = 60_000, LAN_MS = 30_000;
+
+export function KitProvider({ children }: { children: React.ReactNode }) {
+  const { user, demo } = useAuth();
+  const email = user?.email || "";
+  const [status, setStatus] = useState<KitStatus>({ known: false, activated: false, kit: null, since: null });
+  const [hubs, setHubs] = useState<Hub[]>([]);
+  const [readings, setReadings] = useState<Reading[]>([]);
+  const [lan, setLan] = useState<Record<string, { at: number; info: LanInfo }>>({});
+  const [fetchedAt, setFetchedAt] = useState(0);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const first = useRef(true);
+  const busy = useRef(false);
+
+  // A different account (or none): forget everything, then load its cache.
+  useEffect(() => {
+    first.current = true;
+    setStatus({ known: false, activated: false, kit: null, since: null });
+    setHubs([]); setReadings([]); setLan({}); setFetchedAt(0); setError("");
+    if (!email) return;
+    AsyncStorage.getItem(cacheKey(email)).then(s => {
+      if (!s) return;
+      try {
+        const c = JSON.parse(s);
+        if (c.status) setStatus({ ...c.status, known: true });
+        if (Array.isArray(c.hubs)) setHubs(c.hubs);
+        if (Array.isArray(c.readings)) setReadings(c.readings);
+        if (c.fetchedAt) setFetchedAt(c.fetchedAt);
+      } catch {}
+    });
+  }, [email]);
+
+  const pull = useCallback(async () => {
+    if (!user || demo || busy.current) return;
+    busy.current = true; setLoading(true);
+    try {
+      const st = await api("/field/status", { session: user.session });
+      if (st.status !== 200 || !st.j) {
+        setError(st.status === 0 ? "Offline: showing what was fetched before." : st.status === 403 ? ((st.j && (st.j.message || st.j.error)) || "Access refused.") : "Could not read the kit status (HTTP " + st.status + ").");
+        return;
+      }
+      const s: KitStatus = { known: true, activated: !!st.j.activated, kit: st.j.kit || null, since: st.j.since || null };
+      setStatus(s);
+      if (!s.activated) { setError(""); return; }
+      const days = first.current ? 7 : 1;
+      const r = await api("/field/latest?days=" + days, { session: user.session, timeoutMs: 30000 });
+      if (r.status !== 200 || !r.j || !Array.isArray(r.j.readings)) {
+        setError(r.status === 0 ? "Offline: showing what was fetched before." : "Could not fetch readings (HTTP " + r.status + ").");
+        return;
+      }
+      first.current = false;
+      const now = Date.now();
+      const hs: Hub[] = (r.j.hubs || []).filter((h: Hub) => h.hub && h.hub !== "hub-000000");
+      let merged: Reading[] = [];
+      setReadings(old => (merged = mergeReadings(old, r.j.readings as Reading[], now)));
+      setHubs(hs);
+      setFetchedAt(now);
+      setError("");
+      // Cache without the LAN tokens: they are only needed live.
+      setTimeout(() => {
+        AsyncStorage.setItem(cacheKey(user.email), JSON.stringify({
+          status: s, fetchedAt: now, readings: merged.slice(-6000),
+          hubs: hs.map(h => ({ ...h, lan_token: null }))
+        })).catch(() => {});
+      }, 0);
+    } finally {
+      busy.current = false; setLoading(false);
+    }
+  }, [user, demo]);
+
+  const pollLan = useCallback(async () => {
+    if (demo) return;
+    for (const h of hubs) {
+      if (!h.lan_ip || !h.lan_token) continue;
+      const info = await lanDevices(h.lan_ip, h.lan_token);
+      if (info && info.hub === h.hub) setLan(old => ({ ...old, [h.hub]: { at: Date.now(), info } }));
+    }
+  }, [hubs, demo]);
+
+  // Every minute while the app is in front; at once when it comes back.
+  useEffect(() => {
+    if (!user || demo) return;
+    pull();
+    let t = setInterval(pull, POLL_MS);
+    const sub = AppState.addEventListener("change", st => {
+      clearInterval(t);
+      if (st === "active") { pull(); t = setInterval(pull, POLL_MS); }
+    });
+    return () => { clearInterval(t); sub.remove(); };
+  }, [user, demo, pull]);
+
+  useEffect(() => {
+    if (!hubs.some(h => h.lan_ip && h.lan_token) || demo) return;
+    pollLan();
+    const t = setInterval(pollLan, LAN_MS);
+    return () => clearInterval(t);
+  }, [hubs, demo, pollLan]);
+
+  const activate = useCallback(async (code: string) => {
+    if (!user) return { ok: false, msg: "Sign in first: the kit is linked to the account that activates it." };
+    const c = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const n = c.length === 18 && c.startsWith("GV") ? c.slice(2) : c;
+    if (n.length !== 16) return { ok: false, msg: "A kit code is GV- followed by 16 letters and numbers, as printed on the card in the kit's box." };
+    const r = await api("/field/activate", { method: "POST", body: { code: n }, session: user.session });
+    if (r.status === 200 && r.j && r.j.activated) {
+      setStatus({ known: true, activated: true, kit: r.j.kit || null, since: Date.now() });
+      first.current = true;
+      setTimeout(pull, 0);
+      return { ok: true, msg: "Field kit activated" + (r.j.kit ? " (" + r.j.kit + ")" : "") + ". It is linked to " + user.email + "." };
+    }
+    if (r.status === 404) return { ok: false, msg: "That code is not valid. Check it against the card: the letters I, L and O and the digits 0 and 1 are never used." };
+    if (r.status === 409) return { ok: false, msg: "That code has already activated a kit on another Green Vision account. A code works for one account only." };
+    if (r.status === 400) return { ok: false, msg: (r.j && r.j.error) || "The server did not accept that code." };
+    if (r.status === 0) return { ok: false, msg: "Could not reach Green Vision. Activation needs the internet." };
+    return { ok: false, msg: "Activation failed (HTTP " + r.status + "). Try again in a minute." };
+  }, [user, pull]);
+
+  // Demo: a fixed, clearly SIMULATED kit; nothing is fetched or sent.
+  const demoData = useMemo(() => (demo ? demoKit() : null), [demo]);
+
+  const value: KitCtx = demoData
+    ? { status: { known: true, activated: true, kit: "demo", since: null }, hubs: demoData.hubs, readings: demoData.readings,
+        lan: {}, fetchedAt: Date.now(), error: "", loading: false, demo: true, refresh: async () => {}, activate }
+    : { status, hubs, readings, lan, fetchedAt, error, loading, demo: false, refresh: pull, activate };
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
