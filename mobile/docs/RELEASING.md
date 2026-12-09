@@ -210,3 +210,23 @@ adb install -r app\build\outputs\apk\release\app-release.apk
 This APK is signed with the debug key. It is for the emulator and your own
 phone only, never the store. It has no OTA updates and no Expo push token
 until `EAS_PROJECT_ID` is set.
+
+### Building on this Windows PC: what it takes (found 2026-12-10)
+
+- **The SDK path has a space** (`C:\Users\Rishabh Khara\…`), so the NDK links
+  through `CLANG_~1.EXE` and drops the C++ library. Point the build at a
+  space-free junction: `C:\gvmsdk` → the SDK (`sdk.dir=C\:/gvmsdk` in
+  `android/local.properties`).
+- **Java 25 (Android Studio's JBR)** needs
+  `JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:/gvtmp -Djava.net.preferIPv4Stack=true`.
+  Without it, it fails with "Unable to establish loopback connection" or
+  hangs on downloads.
+- **Path length.** `react-native-gesture-handler` (pulled in by
+  expo-router) creates an object path of 332 characters. The SDK's
+  CMake 3.22.1 ships ninja 1.10, which stops at 260 characters even though
+  Windows long paths are on. Fix: in Android Studio → SDK Manager → SDK
+  Tools, tick "Show Package Details" and install **CMake 3.31.6** (ninja
+  1.12 handles long paths). Then add `cmake.dir=C\:/gvmsdk/cmake/3.31.6`
+  to `android/local.properties`.
+- Or skip all of this: `eas build -p android --profile preview` builds the
+  APK on EAS's Linux machines.
