@@ -68,6 +68,25 @@ const patch = (() => {
     };
   }
 })();
+
+/* WHICH STUDIO EACH START CHOSE, ON DISK.
+
+   On 2026-12-08 a copy showed the studio it shipped with instead of the
+   active patch, and nothing anywhere said why: these lines only went to a
+   console nobody runs with. Every start now appends what it decided to
+   userData/patch/log.txt (kept under ~200 KB), so "it still shows the old
+   UI" can be answered from the machine it happened on. */
+function patchLog(m) {
+  const line = new Date().toISOString() + " " + m;
+  console.log("[patch] " + m);
+  try {
+    const d = path.join(app.getPath("userData"), "patch");
+    fs.mkdirSync(d, { recursive: true });
+    const f = path.join(d, "log.txt");
+    try { if (fs.statSync(f).size > 200000) fs.renameSync(f, f + ".old"); } catch (e) {}
+    fs.appendFileSync(f, line + require("os").EOL);
+  } catch (e) {}
+}
 const engine = require("./engine");
 const { allowFieldKitSerial, registerFirmwareIpc } = require("./fieldkit");
 
@@ -245,12 +264,14 @@ app.whenReady().then(() => {
      reports what is on disk and verified, and falls back to the shipped
      copy for anything it cannot stand behind. */
   try {
-    patch.promoteStaged(m => console.log("[patch] " + m));
-    APP_DIR = patch.studioDir(SHIPPED_DIR, m => console.log("[patch] " + m));
+    patch.promoteStaged(patchLog);
+    APP_DIR = patch.studioDir(SHIPPED_DIR, patchLog);
   } catch (e) {
-    console.error("[patch] " + (e && e.stack || e));
+    patchLog("ERROR choosing the studio, using the shipped one: " + (e && e.stack || e));
     APP_DIR = SHIPPED_DIR;
   }
+  patchLog("start: app " + app.getVersion() + " from " + process.execPath +
+           " -> studio " + (APP_DIR === SHIPPED_DIR ? "SHIPPED (" + SHIPPED_DIR + ")" : APP_DIR));
   auth.init({ accounts, onSignedIn: u => {
     if (mainWindow) mainWindow.webContents.send("gv:signed-in", u);
   }});
@@ -289,13 +310,13 @@ app.whenReady().then(() => {
      never compete with the window or the engine for the first seconds of
      a start. Whatever it finds applies at the NEXT launch. */
   setTimeout(() => {
-    patch.check(app.getVersion(), m => console.log("[patch] " + m))
+    patch.check(app.getVersion(), patchLog)
          .then(p => {
            if (p && mainWindow && !mainWindow.isDestroyed())
              mainWindow.webContents.send("gv:patch-staged", {
                version: p.version, notes: p.notes || "" });
          })
-         .catch(e => console.log("[patch] " + e.message));
+         .catch(e => patchLog("check failed: " + e.message));
   }, 12000);
 
   app.on("activate", () => {
