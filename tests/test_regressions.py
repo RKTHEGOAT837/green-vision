@@ -1392,10 +1392,15 @@ section("34. The assistant cannot be wedged by an engine that never answers")
 # static bundle, which is what Netlify serves.
 _h34 = (ROOT / "index.html").read_text(encoding="utf-8")
 _a = _h34.index("async function aSend(")
-_fn = _h34[_a:_a + 4000]
+# The whole function, not its first 4,000 characters: the field kit and
+# design answers now come before the engine call (2026-12-09), which pushed
+# the fetch past a fixed window without changing any of what is checked.
+_fn = _h34[_a:_h34.index("\nwindow.gvAsk = aSend;", _a)]
 
 check("the assistant call is abortable", "new AbortController()" in _fn)
-check("it carries a deadline", "ac.abort()" in _fn and "15000" in _fn)
+# 30 s since 2026-12-09: longer than the engine's own 25 s model budget, so
+# an answer on its way is not thrown away (it was, 4 times in 20 questions).
+check("it carries a deadline", "ac.abort()" in _fn and ("15000" in _fn or "30000" in _fn))
 check("the signal is actually passed to fetch", "signal: ac.signal" in _fn)
 check("and the timer is always cleared", "finally { clearTimeout(killer); }" in _fn)
 # The offline planner must still be the thing that picks up the slack.

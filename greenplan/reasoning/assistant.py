@@ -589,6 +589,15 @@ def extract_place(msg: str) -> str | None:
     if re.fullmatch(r"(me|us|myself|here|there|my (?:area|location|place|city|spot))",
                     place, re.I):
         return None
+    # The field kit's own parts are not places. "the dust level at the field
+    # node" geocoded "field node", Nominatim matched Tchiuza Field in Angola,
+    # and every answer after it was about Angola (assistant evaluation,
+    # 2026-12-09). The studio answers kit questions itself now; this keeps
+    # any client from being sent there.
+    if re.fullmatch(r"((the|my|our|a|an|each|every)\s+)*((field|sapling|soil)\s+)?"
+                    r"(field|node|nodes|hub|hubs|kit|tags?|probes?|sensors?|modules?|"
+                    r"penetrometer|devices?|saplings?)(\s+[ab0-9])?", place, re.I):
+        return None
     return place[:120]
 
 

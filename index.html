@@ -15426,6 +15426,121 @@ GV.field = (() => {
     }
   }
 
+  /* ---------- what the assistant reads ----------
+     One plain object describing the kit right now, for the assistant to
+     answer from: every Hub and whether this app hears it (and how), every
+     module with its connection, battery, calibration and SIMULATED flag,
+     its latest value per sensor with the time and the sensor behind it,
+     the last 24 hours per series, the alerts the Hub itself would raise,
+     and a drying forecast for each soil probe.
+
+     Nothing here is new data: it is the same store, the same thresholds
+     (ALERT, the Hub's red light) and the same connection rule (modOn) the
+     Field kit tab draws from, so the assistant and the tab cannot disagree.
+     The forecast is the one derived figure, and it says so: a straight
+     line through the last 6 hours, labelled Modelled, with the number of
+     readings it rests on. */
+  function trendOf(pts) {
+    // pts: [[ts, x], ...] sorted. Least-squares slope per hour over the last 6 h.
+    const end = pts.length ? pts[pts.length - 1][0] : 0;
+    const w = pts.filter(p => end - p[0] <= 6 * 3600e3);
+    if (w.length < 3) return null;
+    const n = w.length, mx = w.reduce((s, p) => s + p[0], 0) / n, my = w.reduce((s, p) => s + p[1], 0) / n;
+    let sxy = 0, sxx = 0;
+    w.forEach(p => { sxy += (p[0] - mx) * (p[1] - my); sxx += (p[0] - mx) * (p[0] - mx); });
+    if (!sxx) return null;
+    return { per_h: sxy / sxx * 3600e3, n, hours: (end - w[0][0]) / 3600e3 };
+  }
+  function summary() {
+    const out = { unlocked: unlocked(), signedIn: signedIn(), hubs: [], modules: [], alerts: [], ALERT, COMPACT_KPA };
+    if (!out.unlocked) return out;
+    const all = db(), now = Date.now();
+    const hubs = new Set(Object.keys(lanMap()).concat(Object.keys(F.cloudHubs || {})));
+    if (F.hub && F.hub.hub) hubs.add(F.hub.hub);
+    Object.keys(all).forEach(d => { const e = all[d], r = e.rows && e.rows[e.rows.length - 1]; if (!e.sim && r && r.hub) hubs.add(r.hub); });
+    hubs.delete("hub-000000");
+    const listed = {};
+    [...hubs].sort().forEach(h => {
+      const usb = !!(F.connected && F.hub && F.hub.hub === h);
+      const wifi = !!(LAN.ok[h] && !LAN.err[h] && now - LAN.ok[h] < 60000);
+      const ch = F.cloudHubs && F.cloudHubs[h];
+      const acctOn = !!(ch && ch.seen && now - ch.seen < 7 * 60000);
+      const ld = LAN.dev && LAN.dev[h] && LAN.dev[h].j && now - LAN.dev[h].at < 90000 ? LAN.dev[h] : null;
+      let list = null;
+      if (usb && F.devicesAt) list = (F.devices || []).map(x => Object.assign({}, x, { age_s: (+x.age_s || 0) + (now - F.devicesAt) / 1000 }));
+      else if (ld) list = ld.j.list.map(x => Object.assign({}, x, { age_s: (+x.age_s || 0) + (now - ld.at) / 1000 }));
+      (list || []).forEach(x => { listed[x.dev] = { age_s: x.age_s, vbat: x.vbat_mv, hub: h }; });
+      out.hubs.push({ hub: h, connected: usb || wifi || acctOn, via: usb ? "USB" : wifi ? "Wi-Fi" : acctOn ? "your account" : "",
+                      fw: (usb && F.hub && F.hub.fw) || (ld && ld.j.fw) || (ch && ch.fw) || "",
+                      last_s: usb || wifi ? 0 : ch && ch.seen ? (now - ch.seen) / 1000 : null,
+                      lostWifi: usb && F.lostWifi ? F.lostWifi : null, err: LAN.err[h] || null,
+                      modules: list ? list.length : null });
+    });
+    const MET = {
+      node: [["dust", "Dust (estimate)", "µg/m³", 0, "GP2Y1010 optical dust sensor; all dust, not only PM2.5", v => v.dust_ugm3],
+             ["wbgt", "WBGT heat stress (estimate)", "°C", 1, "AHT20 + 40 mm black globe, ISO 7243 outdoor formula", v => v.wbgt_c],
+             ["temp", "Air temperature", "°C", 1, "AHT20", v => v.t_air_c],
+             ["rh", "Humidity", "%", 0, "AHT20", v => v.rh_pct],
+             ["soil", "Soil wetness", "%", 0, "capacitive probe, 0 = dry air, 100 = water", v => v.soil_pct],
+             ["lux", "Light", "lux", 0, "BH1750", v => v.lux]],
+      tag: [0, 1, 2].map(i => ["soil" + (i + 1), "Soil wetness, probe " + (i + 1), "%", 0, "capacitive probe, 0 = dry air, 100 = water", v => (v.soil_pct || [])[i]])
+             .concat([["tsoil", "Soil temperature", "°C", 1, "DS18B20", v => v.has_t ? v.t_soil_c : null]]),
+      pen: [["ci", "Peak cone index", "kPa", 0, "HX711 load cell, 12.83 mm cone (ASAE S313)", v => v.peak_ci_kpa]]
+    };
+    const here = hereNow();
+    for (const dev of Object.keys(all)) {
+      const e = all[dev], rows = e.rows || [], last = rows[rows.length - 1];
+      if (!last) continue;
+      const li = listed[dev];
+      const age = li ? li.age_s : (now - last.ts) / 1000;
+      const kindLabel = e.kind === "tag" ? (last.v && last.v.has_t ? "Sapling Tag A" : "Sapling Tag B") : KIND[e.kind];
+      const vbat = (li && li.vbat) || last.vbat || 0;
+      const m = { dev, id: shortId(dev), name: nameMap()[dev] || (kindLabel + " " + shortId(dev)), kind: e.kind, kindLabel,
+                  sim: !!e.sim, cal: !!last.cal, src: last.src,
+                  via: ({ usb: "USB", wifi: "Wi-Fi", cloud: "your account", sim: "demo" })[last.src] || last.src,
+                  hub: last.hub || (li && li.hub) || null, ts: last.ts, tsSrc: last.tsSrc, age_s: age,
+                  connected: modOn(e.kind, age), vbat_mv: vbat, batt_low: !!(vbat && vbat < ALERT.vbat),
+                  sensors: [], ai: last.ai || null, pushes: null };
+      for (const [key, label, unit, d, sensor, get] of (MET[e.kind] || [])) {
+        const x = get(last.v);
+        if (x == null || !isFinite(x)) continue;
+        const pts = rows.filter(r => now - r.ts <= FRESH_MS).map(r => [r.ts, get(r.v)])
+                        .filter(p => p[1] != null && isFinite(p[1])).map(p => [p[0], +p[1]]);
+        const s = { key, label, unit, d, sensor, value: +x, ts: last.ts, cal: !!last.cal };
+        if (pts.length >= 2) {
+          const vals = pts.map(p => p[1]);
+          s.day = { from: pts[0][1], from_ts: pts[0][0], to: pts[pts.length - 1][1], min: Math.min(...vals), max: Math.max(...vals), n: pts.length };
+          const tr = trendOf(pts);
+          if (tr) s.trend = tr;
+        }
+        if (/^soil/.test(key)) {
+          s.alert = s.value < ALERT.soil;
+          if (s.trend && s.trend.per_h < -0.05 && !s.alert) s.to_alert_h = (s.value - ALERT.soil) / -s.trend.per_h;
+        }
+        if (key === "dust") s.alert = s.value > ALERT.pm;
+        if (key === "wbgt") s.alert = s.value > ALERT.wbgt;
+        m.sensors.push(s);
+      }
+      if (e.kind === "pen") {
+        const ci = rows.filter(r => r.cal && now - r.ts < PEN_AGE_MS && isFinite(r.v.peak_ci_kpa)).map(r => +r.v.peak_ci_kpa).sort((a, b) => a - b);
+        if (ci.length) m.pushes = { n: ci.length, median: ci.length % 2 ? ci[(ci.length - 1) / 2] : (ci[ci.length / 2 - 1] + ci[ci.length / 2]) / 2,
+                                    min: ci[0], max: ci[ci.length - 1], last_ts: last.ts };
+      }
+      const p = devPos(dev);
+      if (p && here) m.m_from_here = haversine(here.lat, here.lon, p.lat, p.lon) * 1000;
+      out.modules.push(m);
+      if (m.sim) continue;
+      m.sensors.forEach(s => {
+        if (s.alert) out.alerts.push({ dev, name: m.name, kind: s.key, label: s.label, value: s.value, unit: s.unit, d: s.d, ts: s.ts, cal: s.cal,
+          sensor: s.sensor, line: /^soil/.test(s.key) ? ALERT.soil : s.key === "dust" ? ALERT.pm : ALERT.wbgt });
+      });
+      if (m.batt_low) out.alerts.push({ dev, name: m.name, kind: "battery", label: "Battery", value: vbat / 1000, unit: "V", d: 2, ts: m.ts, line: ALERT.vbat / 1000 });
+      if (!m.connected && e.kind !== "pen") out.alerts.push({ dev, name: m.name, kind: "silent", label: "Not reporting", age_s: age });
+    }
+    out.modules.sort((a, b) => (a.sim - b.sim) || String(a.kind).localeCompare(b.kind) || a.name.localeCompare(b.name));
+    return out;
+  }
+
   let tickT = 0;
   function tick() {
     onAuth();
@@ -15442,7 +15557,7 @@ GV.field = (() => {
 
   return { draw, init, ingestLine, ingest, connect, disconnect, send, demo, clearDemo, measuredAt, nearby,
            reportSection, areaBlock, compactionAt, accountBlock, activate, checkKit, unlocked, onAuth,
-           openFlasher, closeFlasher, pollLan, pullCloud, rememberLan, METRIC,
+           openFlasher, closeFlasher, pollLan, pullCloud, rememberLan, METRIC, summary,
            setLayer: k => { F.show = k || null; markSoon(); repaintSoon(); },
            state: F, _db: db, _lan: LAN };
 })();
@@ -17265,6 +17380,10 @@ function actSnapshot() {
       n_points: wa ? wa.n_points : null
     },
     census: cs || {},
+    /* The field kit's own readings near here, as plain lines (real
+       readings only; demo data never). The engine's FACTS block reads
+       them, so a free question that touches the kit has the measurements. */
+    field_kit: window.gvKitFacts ? gvKitFacts() : [],
     /* What the traffic panel actually computed, if it has run. The assistant
        used to answer "how is the traffic" with a paragraph about methodology
        and no numbers, because it had none — the panel's results never reached
@@ -23469,7 +23588,14 @@ const A_TOOLS = {
     const NOT_A_PLACE = new Set(["area", "areas", "region", "zone", "sector",
       "locality", "ward", "district", "place", "places", "city", "town",
       "village", "side", "part", "parts", "spot", "site", "location", "near",
-      "nearby", "around", "here", "there", "land", "ground", "space"]);
+      "nearby", "around", "here", "there", "land", "ground", "space",
+      /* The field kit's own words. "the dust level at the field node" was
+         read as a place called "field node", and "field" matched Tchiuza
+         Field in Angola, so the map flew there and every answer after it
+         was about Angola. Measured in the assistant evaluation. */
+      "field", "node", "nodes", "hub", "hubs", "tag", "tags", "sapling",
+      "saplings", "probe", "probes", "sensor", "sensors", "kit", "module",
+      "modules", "penetrometer", "device", "devices"]);
 
     let q = String(a.query || "").trim();
     // Trailing generic nouns cost the whole match: "vastrapur area" finds
@@ -23544,6 +23670,10 @@ const A_TOOLS = {
        answer beats a failure only for the machine. */
     const distinct = q.toLowerCase().split(/[^a-z0-9]+/i)
       .filter(t => t.length >= 4 && !NOT_A_PLACE.has(t));
+    // Nothing left that could name a place: refuse rather than search.
+    if (q.toLowerCase().split(/[^a-z0-9]+/i).filter(Boolean).every(t => NOT_A_PLACE.has(t))) {
+      throw new Error('"' + q + '" is not a place I can find on the map, so I have not moved it');
+    }
     let r = rows[0];
     if (distinct.length) {
       const hay = row => ((row.name || "") + " " + (row.meta || "")).toLowerCase();
@@ -23840,6 +23970,14 @@ const A_TOOLS = {
 
   "review.show": async () => { if (GV.ui) GV.ui.review(); return "opened the review"; },
 
+  /* Show one of the field kit's own map layers (soil, dust, wbgt, ci). */
+  "field.layer": async a => {
+    const k = String(a.metric || "");
+    if (!(GV.field && GV.field.METRIC && GV.field.METRIC[k] && GV.field.unlocked())) return null;
+    GV.field.setLayer(k);
+    return "showing your kit's " + GV.field.METRIC[k].label.toLowerCase() + " on the map";
+  },
+
   "project.show": async a => {
     if (GV.ui) GV.ui.review();
     return "projected " + (a.years || 25) + " years";
@@ -24044,6 +24182,616 @@ async function gvAskEngine(message, opts) {
 }
 window.gvAskEngine = gvAskEngine;
 
+/* =====================================================================
+   THE FIELD KIT, IN THE ASSISTANT
+   =====================================================================
+   "Do my saplings need water today?" has one honest answer, and it is on
+   this computer: the readings the Hub sent over USB, Wi-Fi or the account.
+   The engine never sees most of them (only a short `measured` block goes to
+   /api/recommend), and the language model must not be the thing that says
+   "probe 2 is at 18 %". So kit questions are answered here, in the page,
+   from GV.field.summary(): every figure is a stored reading, quoted with
+   the module, the sensor, the time and whether it is calibrated.
+
+   Three kinds of figure, and each answer says which is which:
+     Measured  - a reading, as stored;
+     Modelled  - the drying forecast: a straight line through the last six
+                 hours of one probe, with the number of readings it rests on
+                 (or the Hub's own on-board estimate, named as such);
+     Assumed   - the alert lines (20 % soil, 60 µg/m³ dust, 31 °C WBGT,
+                 3.4 V battery, 2,000 kPa compaction) and where they come from.
+   Demo data (SIMULATED) is never answered from; when it is present the
+   reply says it was left out.
+
+   Works offline, needs no engine and no model, and ships in a studio patch.
+   The same facts go to the engine in the snapshot (`field_kit`) so a free
+   question that touches the kit has them too. */
+
+const GVK_LANGS = ["en", "hi", "gu", "mr", "bn"];
+
+/* Which language to answer in. The app's language when it is one of the
+   five the kit answers in; otherwise the script the question is written in,
+   because someone typing Gujarati into an English interface wants Gujarati
+   back. Devanagari is Hindi unless the sentence has Marathi's own words. */
+function gvAskLang(msg) {
+  const s = String(msg || "");
+  const app = (window.GVL && GVL.code) || "en";
+  if (/[઀-૿]/.test(s)) return "gu";
+  if (/[ঀ-৿]/.test(s)) return "bn";
+  if (/[ऀ-ॿ]/.test(s)) {
+    if (app === "mr" || app === "hi") return app;
+    return /(आहे|आहेत|मला|माझ्या|माझे|इथे|कशी|काय|किती|पाहिजे|लागेल|झाले|नाही का)/.test(s) ? "mr" : "hi";
+  }
+  return app;
+}
+window.gvAskLang = gvAskLang;
+
+const GVK_T = {
+  en: {
+    M: "Measured", Mo: "Modelled", A: "Assumed", cal: "calibrated", uncal: "not calibrated, an estimate",
+    at: "at {t}", min: "{n} min ago", h: "{n} h ago", d: "{n} days ago", now: "just now",
+    locked_in: "Your field kit's readings need you signed in with the kit activated. Open the Field kit tab to sign in and enter the code from the kit's box.",
+    locked_act: "No field kit is activated on this account yet. Enter the code from the kit's box in the Field kit tab, and I can read it for you.",
+    nodata: "Your field kit has not sent this app any readings yet. Connect the Hub by USB or put it on Wi-Fi, then ask again.",
+    onlydemo: "The only kit readings here are SIMULATED demo data, so I have no measurements to answer from. Remove the demo data and connect your Hub for real readings.",
+    hub_on: "Hub {hub} is connected via {via}{fw}.", fw: ", firmware {fw}",
+    hub_off: "Hub {hub} is not connected to this app ({ago}).", hub_off0: "Hub {hub} is not connected to this app.",
+    mods: "{on} of {all} modules are reporting.", mod_off: "{name} is not reporting: last heard {ago}.",
+    mod_on: "Reporting: {list}.", all_on: "Every module is reporting.",
+    w_now: "{name}, probe {p}: {v} % {at} ({cal}), below the {line} % water line. Water it today.",
+    w_fall: "{name}, probe {p}: {v} % {at} ({cal}), falling about {r} % an hour.",
+    w_fc: "a straight line through its last {n} readings ({hh} h) reaches {line} % in about {x} h.",
+    w_hub: "the Hub's own on-board estimate says {line} % in about {x} h.",
+    w_ok: "{name}: driest probe {v} % {at} ({cal}), above the {line} % water line; no water needed yet.",
+    w_line: "{line} % is the Hub's own water alert line for these probes (an index: 0 = dry air, 100 = water), not a species requirement.",
+    trend: "{name}, {label}: {from} → {to} {unit} over the last {hh} h (low {lo}, high {hi}){cal}.",
+    dust: "{name}: dust {v} µg/m³ {at} ({sensor}; {cal}).",
+    dust_hi: "above the {line} µg/m³ alert line (the CPCB 24-hour PM2.5 limit); this sensor counts all dust, not only PM2.5.",
+    dust_lo: "below the {line} µg/m³ alert line (the CPCB 24-hour PM2.5 limit).",
+    heat: "{name}: WBGT {v} °C {at} ({sensor}; {cal}).",
+    heat_hi: "above the {line} °C heat line: limit heavy work.", heat_lo: "below the {line} °C heat line.",
+    batt_lo: "{name}: battery {v} V {at}, below {line} V. Charge or replace it soon.",
+    batt_ok: "{name}: battery {v} V {at}.", batt_none: "{name} runs on mains or USB power (no battery reading).",
+    a_head: "{n} alerts on your kit:", a_none: "No alerts: every real module is inside the Hub's alert lines.",
+    a_soil: "{name}, {label}: {v} % {at}, below {line} %.", a_dust: "{name}: dust {v} µg/m³ {at}, above {line}.",
+    a_wbgt: "{name}: WBGT {v} °C {at}, above {line}.", a_batt: "{name}: battery {v} V, below {line} V.",
+    c_hi: "{name}: median peak cone index {v} kPa over {n} calibrated pushes (highest {max}), last push {at}.",
+    c_hi2: "above {line} kPa roots are restricted (USDA NRCS), so dig larger pits or loosen the soil before planting.",
+    c_lo2: "below {line} kPa, where roots are not restricted (USDA NRCS): fine to plant.",
+    c_far: "It was pushed {m} m from the point you selected.",
+    c_none: "No calibrated Penetrometer pushes in the last 6 months, so I cannot say how compacted the soil is. Push the Penetrometer where you plan to plant.",
+    demo: "Demo readings (SIMULATED) are left out of this answer.",
+    nothing: "None of your modules measures that yet.",
+    src: "Field kit · read in the page from your kit's stored readings (no AI model) · {via}"
+  },
+  hi: {
+    M: "मापा गया", Mo: "मॉडल अनुमान", A: "मान ली गई सीमा", cal: "कैलिब्रेटेड", uncal: "कैलिब्रेट नहीं, अनुमान",
+    at: "{t} बजे", min: "{n} मिनट पहले", h: "{n} घंटे पहले", d: "{n} दिन पहले", now: "अभी",
+    locked_in: "फ़ील्ड किट की रीडिंग के लिए साइन इन करें और किट सक्रिय करें। Field kit टैब खोलें, साइन इन करें और किट के डिब्बे वाला कोड डालें।",
+    locked_act: "आपके खाते पर अभी कोई फ़ील्ड किट सक्रिय नहीं है। Field kit टैब में किट के डिब्बे वाला कोड डालें, फिर मैं उसकी रीडिंग पढ़ सकूँगा।",
+    nodata: "आपकी फ़ील्ड किट ने अभी तक इस ऐप को कोई रीडिंग नहीं भेजी है। हब को USB से जोड़ें या Wi-Fi पर रखें, फिर दोबारा पूछें।",
+    onlydemo: "यहाँ केवल SIMULATED डेमो रीडिंग हैं, इसलिए जवाब देने के लिए कोई असली माप नहीं है। डेमो डेटा हटाएँ और असली रीडिंग के लिए हब जोड़ें।",
+    hub_on: "हब {hub} {via} से जुड़ा है{fw}।", fw: ", फ़र्मवेयर {fw}",
+    hub_off: "हब {hub} इस ऐप से जुड़ा नहीं है ({ago})।", hub_off0: "हब {hub} इस ऐप से जुड़ा नहीं है।",
+    mods: "{all} में से {on} मॉड्यूल रिपोर्ट कर रहे हैं।", mod_off: "{name} रिपोर्ट नहीं कर रहा: आख़िरी बार {ago} सुना गया।",
+    mod_on: "रिपोर्ट कर रहे हैं: {list}।", all_on: "सभी मॉड्यूल रिपोर्ट कर रहे हैं।",
+    w_now: "{name}, प्रोब {p}: {at} {v} % ({cal}), {line} % की पानी-सीमा से नीचे। आज पानी दें।",
+    w_fall: "{name}, प्रोब {p}: {at} {v} % ({cal}), हर घंटे लगभग {r} % घट रही है।",
+    w_fc: "पिछली {n} रीडिंग ({hh} घंटे) से खींची सीधी रेखा लगभग {x} घंटे में {line} % तक पहुँचती है।",
+    w_hub: "हब का अपना अनुमान: लगभग {x} घंटे में {line} %।",
+    w_ok: "{name}: सबसे सूखी प्रोब {at} {v} % ({cal}), {line} % की पानी-सीमा से ऊपर; अभी पानी की ज़रूरत नहीं।",
+    w_line: "{line} % इन प्रोब के लिए हब की अपनी पानी-चेतावनी सीमा है (सूचकांक: 0 = सूखी हवा, 100 = पानी), किसी प्रजाति की ज़रूरत नहीं।",
+    trend: "{name}, {label}: पिछले {hh} घंटे में {from} → {to} {unit} (न्यूनतम {lo}, अधिकतम {hi}){cal}।",
+    dust: "{name}: {at} धूल {v} µg/m³ ({sensor}; {cal})।",
+    dust_hi: "यह {line} µg/m³ की चेतावनी-सीमा (CPCB 24-घंटे PM2.5 सीमा) से ऊपर है; यह सेंसर केवल PM2.5 नहीं, सारी धूल गिनता है।",
+    dust_lo: "यह {line} µg/m³ की चेतावनी-सीमा (CPCB 24-घंटे PM2.5 सीमा) से नीचे है।",
+    heat: "{name}: {at} WBGT {v} °C ({sensor}; {cal})।",
+    heat_hi: "यह {line} °C की गर्मी-सीमा से ऊपर है: भारी काम सीमित करें।", heat_lo: "यह {line} °C की गर्मी-सीमा से नीचे है।",
+    batt_lo: "{name}: {at} बैटरी {v} V, {line} V से कम। जल्द चार्ज करें या बदलें।",
+    batt_ok: "{name}: {at} बैटरी {v} V।", batt_none: "{name} बिजली या USB से चलता है (बैटरी रीडिंग नहीं)।",
+    a_head: "आपकी किट पर {n} चेतावनियाँ:", a_none: "कोई चेतावनी नहीं: हर असली मॉड्यूल हब की चेतावनी-सीमाओं के भीतर है।",
+    a_soil: "{name}, {label}: {at} {v} %, {line} % से कम।", a_dust: "{name}: {at} धूल {v} µg/m³, {line} से ऊपर।",
+    a_wbgt: "{name}: {at} WBGT {v} °C, {line} से ऊपर।", a_batt: "{name}: बैटरी {v} V, {line} V से कम।",
+    c_hi: "{name}: {n} कैलिब्रेटेड पुश का माध्यिका पीक कोन इंडेक्स {v} kPa (सबसे अधिक {max}), आख़िरी पुश {at}।",
+    c_hi2: "{line} kPa से ऊपर जड़ें रुकती हैं (USDA NRCS), इसलिए रोपण से पहले बड़े गड्ढे खोदें या मिट्टी ढीली करें।",
+    c_lo2: "{line} kPa से नीचे, जहाँ जड़ें नहीं रुकतीं (USDA NRCS): रोपण ठीक है।",
+    c_far: "यह पुश चुने गए बिंदु से {m} m दूर किया गया था।",
+    c_none: "पिछले 6 महीनों में कोई कैलिब्रेटेड पेनेट्रोमीटर पुश नहीं है, इसलिए मिट्टी का कसाव नहीं बता सकता। जहाँ लगाना है वहाँ पेनेट्रोमीटर दबाएँ।",
+    demo: "डेमो रीडिंग (SIMULATED) इस जवाब में शामिल नहीं हैं।",
+    nothing: "आपका कोई मॉड्यूल अभी यह नहीं मापता।"
+  },
+  gu: {
+    M: "માપેલું", Mo: "મોડેલ અંદાજ", A: "ધારેલી રેખા", cal: "કેલિબ્રેટેડ", uncal: "કેલિબ્રેટ નથી, અંદાજ",
+    at: "{t} વાગ્યે", min: "{n} મિનિટ પહેલાં", h: "{n} કલાક પહેલાં", d: "{n} દિવસ પહેલાં", now: "હમણાં",
+    locked_in: "ફીલ્ડ કિટના રીડિંગ માટે સાઇન ઇન કરો અને કિટ સક્રિય કરો. Field kit ટેબ ખોલો, સાઇન ઇન કરો અને કિટના બૉક્સ પરનો કોડ નાખો.",
+    locked_act: "તમારા ખાતા પર હજી કોઈ ફીલ્ડ કિટ સક્રિય નથી. Field kit ટેબમાં કિટના બૉક્સ પરનો કોડ નાખો, પછી હું તેના રીડિંગ વાંચી શકીશ.",
+    nodata: "તમારી ફીલ્ડ કિટે હજી આ ઍપને કોઈ રીડિંગ મોકલ્યું નથી. હબને USB થી જોડો અથવા Wi-Fi પર મૂકો, પછી ફરી પૂછો.",
+    onlydemo: "અહીં ફક્ત SIMULATED ડેમો રીડિંગ છે, તેથી જવાબ આપવા કોઈ સાચું માપ નથી. ડેમો ડેટા કાઢો અને સાચા રીડિંગ માટે હબ જોડો.",
+    hub_on: "હબ {hub} {via} દ્વારા જોડાયેલું છે{fw}.", fw: ", ફર્મવેર {fw}",
+    hub_off: "હબ {hub} આ ઍપ સાથે જોડાયેલું નથી ({ago}).", hub_off0: "હબ {hub} આ ઍપ સાથે જોડાયેલું નથી.",
+    mods: "{all} માંથી {on} મોડ્યુલ રિપોર્ટ કરે છે.", mod_off: "{name} રિપોર્ટ કરતું નથી: છેલ્લે {ago} સંભળાયું.",
+    mod_on: "રિપોર્ટ કરે છે: {list}.", all_on: "બધા મોડ્યુલ રિપોર્ટ કરે છે.",
+    w_now: "{name}, પ્રોબ {p}: {at} {v} % ({cal}), {line} % ની પાણી-રેખાથી નીચે. આજે પાણી આપો.",
+    w_fall: "{name}, પ્રોબ {p}: {at} {v} % ({cal}), દર કલાકે આશરે {r} % ઘટે છે.",
+    w_fc: "છેલ્લા {n} રીડિંગ ({hh} કલાક) પરથી દોરેલી સીધી રેખા આશરે {x} કલાકમાં {line} % સુધી પહોંચે છે.",
+    w_hub: "હબનો પોતાનો અંદાજ: આશરે {x} કલાકમાં {line} %.",
+    w_ok: "{name}: સૌથી સૂકો પ્રોબ {at} {v} % ({cal}), {line} % ની પાણી-રેખાથી ઉપર; હજી પાણીની જરૂર નથી.",
+    w_line: "{line} % આ પ્રોબ માટે હબની પોતાની પાણી-ચેતવણી રેખા છે (સૂચકાંક: 0 = સૂકી હવા, 100 = પાણી), કોઈ જાતિની જરૂરિયાત નહીં.",
+    trend: "{name}, {label}: છેલ્લા {hh} કલાકમાં {from} → {to} {unit} (ઓછામાં ઓછું {lo}, વધુમાં વધુ {hi}){cal}.",
+    dust: "{name}: {at} ધૂળ {v} µg/m³ ({sensor}; {cal}).",
+    dust_hi: "આ {line} µg/m³ ની ચેતવણી-રેખા (CPCB 24-કલાક PM2.5 મર્યાદા) થી ઉપર છે; આ સેન્સર ફક્ત PM2.5 નહીં, બધી ધૂળ ગણે છે.",
+    dust_lo: "આ {line} µg/m³ ની ચેતવણી-રેખા (CPCB 24-કલાક PM2.5 મર્યાદા) થી નીચે છે.",
+    heat: "{name}: {at} WBGT {v} °C ({sensor}; {cal}).",
+    heat_hi: "આ {line} °C ની ગરમી-રેખાથી ઉપર છે: ભારે કામ મર્યાદિત કરો.", heat_lo: "આ {line} °C ની ગરમી-રેખાથી નીચે છે.",
+    batt_lo: "{name}: {at} બેટરી {v} V, {line} V થી ઓછી. જલદી ચાર્જ કરો અથવા બદલો.",
+    batt_ok: "{name}: {at} બેટરી {v} V.", batt_none: "{name} વીજળી અથવા USB થી ચાલે છે (બેટરી રીડિંગ નથી).",
+    a_head: "તમારી કિટ પર {n} ચેતવણીઓ:", a_none: "કોઈ ચેતવણી નથી: દરેક સાચું મોડ્યુલ હબની ચેતવણી-રેખાઓની અંદર છે.",
+    a_soil: "{name}, {label}: {at} {v} %, {line} % થી ઓછું.", a_dust: "{name}: {at} ધૂળ {v} µg/m³, {line} થી ઉપર.",
+    a_wbgt: "{name}: {at} WBGT {v} °C, {line} થી ઉપર.", a_batt: "{name}: બેટરી {v} V, {line} V થી ઓછી.",
+    c_hi: "{name}: {n} કેલિબ્રેટેડ પુશનો મધ્યક પીક કોન ઇન્ડેક્સ {v} kPa (સૌથી વધુ {max}), છેલ્લો પુશ {at}.",
+    c_hi2: "{line} kPa થી ઉપર મૂળ અટકે છે (USDA NRCS), તેથી વાવતા પહેલાં મોટા ખાડા ખોદો અથવા માટી પોચી કરો.",
+    c_lo2: "{line} kPa થી નીચે, જ્યાં મૂળ અટકતા નથી (USDA NRCS): વાવેતર ઠીક છે.",
+    c_far: "આ પુશ પસંદ કરેલા બિંદુથી {m} m દૂર થયો હતો.",
+    c_none: "છેલ્લા 6 મહિનામાં કોઈ કેલિબ્રેટેડ પેનેટ્રોમીટર પુશ નથી, તેથી માટી કેટલી દબાયેલી છે તે કહી શકતો નથી. જ્યાં વાવવું છે ત્યાં પેનેટ્રોમીટર દબાવો.",
+    demo: "ડેમો રીડિંગ (SIMULATED) આ જવાબમાં સામેલ નથી.",
+    nothing: "તમારું કોઈ મોડ્યુલ હજી આ માપતું નથી."
+  },
+  mr: {
+    M: "मोजलेले", Mo: "मॉडेल अंदाज", A: "गृहीत रेषा", cal: "कॅलिब्रेटेड", uncal: "कॅलिब्रेट नाही, अंदाज",
+    at: "{t} वाजता", min: "{n} मिनिटांपूर्वी", h: "{n} तासांपूर्वी", d: "{n} दिवसांपूर्वी", now: "आत्ताच",
+    locked_in: "फील्ड किटच्या रीडिंगसाठी साइन इन करा आणि किट सक्रिय करा. Field kit टॅब उघडा, साइन इन करा आणि किटच्या खोक्यावरील कोड टाका.",
+    locked_act: "तुमच्या खात्यावर अजून फील्ड किट सक्रिय नाही. Field kit टॅबमध्ये किटच्या खोक्यावरील कोड टाका, मग मी त्याची रीडिंग वाचू शकेन.",
+    nodata: "तुमच्या फील्ड किटने अजून या ॲपला कोणतीही रीडिंग पाठवलेली नाही. हब USB ने जोडा किंवा Wi-Fi वर ठेवा, मग पुन्हा विचारा.",
+    onlydemo: "इथे फक्त SIMULATED डेमो रीडिंग आहेत, त्यामुळे उत्तर देण्यासाठी खरे मोजमाप नाही. डेमो डेटा काढा आणि खऱ्या रीडिंगसाठी हब जोडा.",
+    hub_on: "हब {hub} {via} ने जोडलेला आहे{fw}.", fw: ", फर्मवेअर {fw}",
+    hub_off: "हब {hub} या ॲपशी जोडलेला नाही ({ago}).", hub_off0: "हब {hub} या ॲपशी जोडलेला नाही.",
+    mods: "{all} पैकी {on} मॉड्यूल रिपोर्ट करत आहेत.", mod_off: "{name} रिपोर्ट करत नाही: शेवटचे {ago} ऐकले.",
+    mod_on: "रिपोर्ट करत आहेत: {list}.", all_on: "सर्व मॉड्यूल रिपोर्ट करत आहेत.",
+    w_now: "{name}, प्रोब {p}: {at} {v} % ({cal}), {line} % पाण्याच्या रेषेखाली. आज पाणी द्या.",
+    w_fall: "{name}, प्रोब {p}: {at} {v} % ({cal}), दर तासाला सुमारे {r} % कमी होत आहे.",
+    w_fc: "शेवटच्या {n} रीडिंगवरून ({hh} तास) काढलेली सरळ रेषा सुमारे {x} तासांत {line} % पर्यंत पोहोचते.",
+    w_hub: "हबचा स्वतःचा अंदाज: सुमारे {x} तासांत {line} %.",
+    w_ok: "{name}: सर्वात कोरडा प्रोब {at} {v} % ({cal}), {line} % पाण्याच्या रेषेवर; अजून पाण्याची गरज नाही.",
+    w_line: "{line} % ही या प्रोबसाठी हबची स्वतःची पाणी-इशारा रेषा आहे (निर्देशांक: 0 = कोरडी हवा, 100 = पाणी), कोणत्याही प्रजातीची गरज नाही.",
+    trend: "{name}, {label}: गेल्या {hh} तासांत {from} → {to} {unit} (किमान {lo}, कमाल {hi}){cal}.",
+    dust: "{name}: {at} धूळ {v} µg/m³ ({sensor}; {cal}).",
+    dust_hi: "हे {line} µg/m³ इशारा रेषेच्या (CPCB 24-तास PM2.5 मर्यादा) वर आहे; हा सेन्सर फक्त PM2.5 नव्हे तर सर्व धूळ मोजतो.",
+    dust_lo: "हे {line} µg/m³ इशारा रेषेच्या (CPCB 24-तास PM2.5 मर्यादा) खाली आहे.",
+    heat: "{name}: {at} WBGT {v} °C ({sensor}; {cal}).",
+    heat_hi: "हे {line} °C उष्णता रेषेवर आहे: जड काम मर्यादित करा.", heat_lo: "हे {line} °C उष्णता रेषेखाली आहे.",
+    batt_lo: "{name}: {at} बॅटरी {v} V, {line} V पेक्षा कमी. लवकर चार्ज करा किंवा बदला.",
+    batt_ok: "{name}: {at} बॅटरी {v} V.", batt_none: "{name} वीज किंवा USB वर चालतो (बॅटरी रीडिंग नाही).",
+    a_head: "तुमच्या किटवर {n} इशारे:", a_none: "कोणताही इशारा नाही: प्रत्येक खरा मॉड्यूल हबच्या इशारा रेषांच्या आत आहे.",
+    a_soil: "{name}, {label}: {at} {v} %, {line} % पेक्षा कमी.", a_dust: "{name}: {at} धूळ {v} µg/m³, {line} पेक्षा जास्त.",
+    a_wbgt: "{name}: {at} WBGT {v} °C, {line} पेक्षा जास्त.", a_batt: "{name}: बॅटरी {v} V, {line} V पेक्षा कमी.",
+    c_hi: "{name}: {n} कॅलिब्रेटेड पुशचा मध्यक पीक कोन इंडेक्स {v} kPa (सर्वाधिक {max}), शेवटचा पुश {at}.",
+    c_hi2: "{line} kPa वर मुळे अडतात (USDA NRCS), म्हणून लागवडीपूर्वी मोठे खड्डे खणा किंवा माती सैल करा.",
+    c_lo2: "{line} kPa खाली, जिथे मुळे अडत नाहीत (USDA NRCS): लागवड ठीक आहे.",
+    c_far: "हा पुश निवडलेल्या बिंदूपासून {m} m दूर केला होता.",
+    c_none: "गेल्या 6 महिन्यांत कॅलिब्रेटेड पेनेट्रोमीटर पुश नाही, त्यामुळे माती किती टणक आहे हे सांगता येत नाही. जिथे लावायचे तिथे पेनेट्रोमीटर दाबा.",
+    demo: "डेमो रीडिंग (SIMULATED) या उत्तरात समाविष्ट नाहीत.",
+    nothing: "तुमचा कोणताही मॉड्यूल अजून हे मोजत नाही."
+  },
+  bn: {
+    M: "মাপা", Mo: "মডেল অনুমান", A: "ধরে নেওয়া সীমা", cal: "ক্যালিব্রেটেড", uncal: "ক্যালিব্রেট করা নয়, অনুমান",
+    at: "{t}-এ", min: "{n} মিনিট আগে", h: "{n} ঘণ্টা আগে", d: "{n} দিন আগে", now: "এইমাত্র",
+    locked_in: "ফিল্ড কিটের রিডিংয়ের জন্য সাইন ইন করুন এবং কিট সক্রিয় করুন। Field kit ট্যাব খুলুন, সাইন ইন করুন এবং কিটের বাক্সের কোড দিন।",
+    locked_act: "আপনার অ্যাকাউন্টে এখনও কোনো ফিল্ড কিট সক্রিয় নেই। Field kit ট্যাবে কিটের বাক্সের কোড দিন, তারপর আমি এর রিডিং পড়তে পারব।",
+    nodata: "আপনার ফিল্ড কিট এখনও এই অ্যাপে কোনো রিডিং পাঠায়নি। হাবটি USB দিয়ে যুক্ত করুন বা Wi-Fi-তে রাখুন, তারপর আবার জিজ্ঞাসা করুন।",
+    onlydemo: "এখানে শুধু SIMULATED ডেমো রিডিং আছে, তাই উত্তর দেওয়ার মতো কোনো আসল মাপ নেই। ডেমো ডেটা সরান এবং আসল রিডিংয়ের জন্য হাব যুক্ত করুন।",
+    hub_on: "হাব {hub} {via} দিয়ে যুক্ত আছে{fw}।", fw: ", ফার্মওয়্যার {fw}",
+    hub_off: "হাব {hub} এই অ্যাপের সঙ্গে যুক্ত নেই ({ago})।", hub_off0: "হাব {hub} এই অ্যাপের সঙ্গে যুক্ত নেই।",
+    mods: "{all}টির মধ্যে {on}টি মডিউল রিপোর্ট করছে।", mod_off: "{name} রিপোর্ট করছে না: শেষবার শোনা গেছে {ago}।",
+    mod_on: "রিপোর্ট করছে: {list}।", all_on: "সব মডিউল রিপোর্ট করছে।",
+    w_now: "{name}, প্রোব {p}: {at} {v} % ({cal}), {line} % জলের সীমার নিচে। আজই জল দিন।",
+    w_fall: "{name}, প্রোব {p}: {at} {v} % ({cal}), প্রতি ঘণ্টায় প্রায় {r} % কমছে।",
+    w_fc: "শেষ {n}টি রিডিং ({hh} ঘণ্টা) থেকে টানা সরলরেখা প্রায় {x} ঘণ্টায় {line} %-এ পৌঁছায়।",
+    w_hub: "হাবের নিজস্ব অনুমান: প্রায় {x} ঘণ্টায় {line} %।",
+    w_ok: "{name}: সবচেয়ে শুকনো প্রোব {at} {v} % ({cal}), {line} % জলের সীমার উপরে; এখনও জল লাগবে না।",
+    w_line: "{line} % হলো এই প্রোবগুলোর জন্য হাবের নিজস্ব জল-সতর্কতা সীমা (সূচক: 0 = শুকনো বাতাস, 100 = জল), কোনো প্রজাতির প্রয়োজন নয়।",
+    trend: "{name}, {label}: গত {hh} ঘণ্টায় {from} → {to} {unit} (সর্বনিম্ন {lo}, সর্বোচ্চ {hi}){cal}।",
+    dust: "{name}: {at} ধুলো {v} µg/m³ ({sensor}; {cal})।",
+    dust_hi: "এটি {line} µg/m³ সতর্কতা সীমার (CPCB 24-ঘণ্টা PM2.5 সীমা) উপরে; এই সেন্সর শুধু PM2.5 নয়, সব ধুলো গোনে।",
+    dust_lo: "এটি {line} µg/m³ সতর্কতা সীমার (CPCB 24-ঘণ্টা PM2.5 সীমা) নিচে।",
+    heat: "{name}: {at} WBGT {v} °C ({sensor}; {cal})।",
+    heat_hi: "এটি {line} °C তাপ-সীমার উপরে: ভারী কাজ কমান।", heat_lo: "এটি {line} °C তাপ-সীমার নিচে।",
+    batt_lo: "{name}: {at} ব্যাটারি {v} V, {line} V-এর কম। শীঘ্রই চার্জ দিন বা বদলান।",
+    batt_ok: "{name}: {at} ব্যাটারি {v} V।", batt_none: "{name} বিদ্যুৎ বা USB-তে চলে (ব্যাটারি রিডিং নেই)।",
+    a_head: "আপনার কিটে {n}টি সতর্কতা:", a_none: "কোনো সতর্কতা নেই: প্রতিটি আসল মডিউল হাবের সতর্কতা সীমার মধ্যে আছে।",
+    a_soil: "{name}, {label}: {at} {v} %, {line} %-এর কম।", a_dust: "{name}: {at} ধুলো {v} µg/m³, {line}-এর বেশি।",
+    a_wbgt: "{name}: {at} WBGT {v} °C, {line}-এর বেশি।", a_batt: "{name}: ব্যাটারি {v} V, {line} V-এর কম।",
+    c_hi: "{name}: {n}টি ক্যালিব্রেটেড পুশের মধ্যমা পিক কোন ইনডেক্স {v} kPa (সর্বোচ্চ {max}), শেষ পুশ {at}।",
+    c_hi2: "{line} kPa-এর উপরে শিকড় আটকে যায় (USDA NRCS), তাই রোপণের আগে বড় গর্ত খুঁড়ুন বা মাটি আলগা করুন।",
+    c_lo2: "{line} kPa-এর নিচে, যেখানে শিকড় আটকায় না (USDA NRCS): রোপণ ঠিক আছে।",
+    c_far: "এই পুশ বেছে নেওয়া বিন্দু থেকে {m} m দূরে করা হয়েছিল।",
+    c_none: "গত 6 মাসে কোনো ক্যালিব্রেটেড পেনিট্রোমিটার পুশ নেই, তাই মাটি কতটা শক্ত তা বলতে পারছি না। যেখানে লাগাবেন সেখানে পেনিট্রোমিটার চাপুন।",
+    demo: "ডেমো রিডিং (SIMULATED) এই উত্তরে রাখা হয়নি।",
+    nothing: "আপনার কোনো মডিউল এখনও এটি মাপে না।"
+  }
+};
+const GVK_LABEL = {
+  soil: { en: "Soil wetness", hi: "मिट्टी की नमी", gu: "માટીનો ભેજ", mr: "मातीतील ओलावा", bn: "মাটির আর্দ্রতা" },
+  probe: { en: "probe", hi: "प्रोब", gu: "પ્રોબ", mr: "प्रोब", bn: "প্রোব" },
+  dust: { en: "Dust", hi: "धूल", gu: "ધૂળ", mr: "धूळ", bn: "ধুলো" },
+  wbgt: { en: "WBGT heat stress", hi: "WBGT गर्मी", gu: "WBGT ગરમી", mr: "WBGT उष्णता", bn: "WBGT তাপ" },
+  temp: { en: "Air temperature", hi: "हवा का तापमान", gu: "હવાનું તાપમાન", mr: "हवेचे तापमान", bn: "বাতাসের তাপমাত্রা" },
+  rh: { en: "Humidity", hi: "हवा की नमी", gu: "હવાનો ભેજ", mr: "हवेतील आर्द्रता", bn: "বাতাসের আর্দ্রতা" },
+  tsoil: { en: "Soil temperature", hi: "मिट्टी का तापमान", gu: "માટીનું તાપમાન", mr: "मातीचे तापमान", bn: "মাটির তাপমাত্রা" },
+  lux: { en: "Light", hi: "रोशनी", gu: "પ્રકાશ", mr: "प्रकाश", bn: "আলো" },
+  ci: { en: "Peak cone index", hi: "पीक कोन इंडेक्स", gu: "પીક કોન ઇન્ડેક્સ", mr: "पीक कोन इंडेक्स", bn: "পিক কোন ইনডেক্স" },
+  via: { USB: { en: "USB", hi: "USB", gu: "USB", mr: "USB", bn: "USB" },
+         "Wi-Fi": { en: "Wi-Fi", hi: "Wi-Fi", gu: "Wi-Fi", mr: "Wi-Fi", bn: "Wi-Fi" },
+         "your account": { en: "your account", hi: "आपके खाते", gu: "તમારા ખાતા", mr: "तुमच्या खात्या", bn: "আপনার অ্যাকাউন্ট" } }
+};
+
+/* What a kit question is about. Null when it is not a kit question, so it
+   goes to the engine exactly as before. A question needs the kit's own
+   vocabulary (a module, a probe, "my saplings") unless it asks about
+   something only the kit measures here: soil wetness, compaction. */
+const GVK_KITW = /\b(hubs?|modules?|field ?nodes?|nodes?|sapling ?tags?|tags?|probes?|sensors?|(?:field )?kit|penetrometer|saplings?|devices?|my readings)\b|हब|मॉड्यूल|मोड्यूल|नोड|टैग|सेंसर|सेन्सर|किट|पौध|प्रोब|रोप|टॅग|डिव्हाइस|હબ|મોડ્યુલ|નોડ|ટેગ|સેન્સર|કિટ|છોડ|રોપ|પ્રોબ|হাব|মডিউল|নোড|ট্যাগ|সেন্সর|কিট|চারা|প্রোব/i;
+function gvKitIntent(msg) {
+  const s = String(msg || "").toLowerCase();
+  if (!s.trim()) return null;
+  const kitw = GVK_KITW.test(s);
+  const has = re => re.test(s);
+  if (has(/compact|penetrometer|cone index|hard ?pan|\bkpa\b|कसाव|सख्त मिट्टी|कड़ी मिट्टी|દબાયેલ|કઠણ માટી|टणक|घट्ट माती|শক্ত মাটি|পেনিট্রোমিটার|पेनेट्रोमीटर|પેનેટ્રોમીટર/)) return { sub: "compaction", needsPen: !kitw };
+  const soilOnly = has(/soil (moisture|wetness)|moisture|wetness|मिट्टी की नमी|નમી|ભેજ|ओलावा|আর্দ্রতা/);
+  if (!kitw && !soilOnly && !has(/my (hub|kit)|मेरी किट|મારી કિટ|माझ्या किट|আমার কিট/)) return null;
+  if (has(/\b(when|how (long|soon))\b.*\b(water|dry|irrigat)|forecast|पूर्वानुमान|कब.*पानी|ક્યારે.*પાણી|कधी.*पाणी|কখন.*জল/)) return { sub: "forecast" };
+  if (has(/24 ?h|last day|past day|trend|chang|over the (last|past)|history|graph|24 घंटे|पिछले|બદલ|24 કલાક|24 तास|बदल|গত 24|24 ঘণ্টা|পরিবর্তন/)) return { sub: "trend" };
+  if (has(/alert|warning|alarm|problem|anything wrong|issue|चेतावनी|अलर्ट|समस्या|ચેતવણી|સમસ્યા|इशारा|अडचण|সতর্ক|সমস্যা/)) return { sub: "alerts" };
+  if (has(/batter|बैटरी|બેટરી|बॅटरी|ব্যাটারি/)) return { sub: "battery" };
+  if (has(/water|irrigat|\bdry|thirst|moisture|wetness|पानी|सिंचाई|सूख|नमी|પાણી|પિયત|સૂક|ભેજ|पाणी|ओलावा|कोरड|জল|সেচ|শুক|আর্দ্রতা/)) return { sub: "water" };
+  if (has(/dust|pm ?2\.?5|pm ?10|air|धूल|हवा|ધૂળ|હવા|धूळ|ধুলো|বাতাস/)) return { sub: "dust" };
+  if (has(/wbgt|heat|hot|temperature|गर्मी|तापमान|ગરમી|તાપમાન|उष्णता|তাপ/)) return { sub: "heat" };
+  if (has(/connect|online|offline|report|working|status|alive|silent|quiet|जुड़|चालू|रिपोर्ट|જોડ|ચાલુ|રિપોર્ટ|जोड|रिपोर्ट|যুক্ত|চালু|রিপোর্ট/)) return { sub: "status" };
+  if (kitw) return { sub: "overview" };
+  return null;
+}
+window.gvKitIntent = gvKitIntent;
+
+function gvKitAnswer(intent, msg, lang) {
+  if (!GV.field || !GV.field.summary) return null;
+  const L = GVK_LANGS.indexOf(lang) >= 0 ? lang : "en";
+  const T = GVK_T[L], E = GVK_T.en;
+  const t = (k, o) => String((T[k] != null ? T[k] : E[k]) || "").replace(/\{(\w+)\}/g, (_, n) => o && o[n] != null ? o[n] : "");
+  const lab = (k, fb) => (GVK_LABEL[k] && (GVK_LABEL[k][L] || GVK_LABEL[k].en)) || fb || k;
+  const S = GV.field.summary();
+  const src = vias => (GVK_T.en.src).replace("{via}", vias || "—");
+  const wrap = (lines, actions, vias, sub) => ({ reply: lines.filter(Boolean).join("\n"), actions: actions || [], intent: "kit." + (sub || intent.sub),
+    source: src(vias), written_by: "", kit: true, lang: L, dir: "ltr" });
+
+  if (!S.unlocked) {
+    if (intent.needsPen) return null;            // a compaction question with no kit: the engine's turn
+    return wrap([t(S.signedIn ? "locked_act" : "locked_in")], [{ tool: "dock.open", args: { tab: "field" } }], "not signed in / not activated");
+  }
+  const real = S.modules.filter(m => !m.sim), demo = S.modules.some(m => m.sim);
+  if (!real.length) {
+    if (intent.needsPen) return null;
+    return wrap([t(demo ? "onlydemo" : "nodata")], [{ tool: "dock.open", args: { tab: "field" } }], demo ? "demo only" : "no readings");
+  }
+
+  // Which modules the question names: "tag a", "tag b", "node", "pen", the four-letter id, or a name given in the app.
+  const low = String(msg || "").toLowerCase();
+  let mods = real.filter(m =>
+    (/\btag ?a\b|टैग ?a|ટેગ ?a|टॅग ?a|ট্যাগ ?a/i.test(low) && m.kindLabel === "Sapling Tag A") ||
+    (/\btag ?b\b|टैग ?b|ટેગ ?b|टॅग ?b|ট্যাগ ?b/i.test(low) && m.kindLabel === "Sapling Tag B") ||
+    (/\b(field ?)?node\b|नोड|નોડ|নোড/i.test(low) && m.kind === "node") ||
+    (/penetrometer|पेनेट्रोमीटर|પેનેટ્રોમીટર|পেনিট্রোমিটার/i.test(low) && m.kind === "pen") ||
+    low.indexOf(m.id.toLowerCase()) >= 0 || (m.name && low.indexOf(m.name.toLowerCase()) >= 0));
+  if (!mods.length && /sapling|पौध|छोड|રોપ|છોડ|रोप|চারা/i.test(low)) mods = real.filter(m => m.kind === "tag");
+  if (!mods.length) mods = real;
+  GVA.kitLast = { sub: intent.sub, devs: mods.map(m => m.dev) };
+
+  const tm = ts => {
+    const d = new Date(ts), n = new Date();
+    const hm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    return d.toDateString() === n.toDateString() ? hm : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " " + hm;
+  };
+  const at = ts => t("at", { t: tm(ts) });
+  const ago = s => s == null ? "—" : s < 90 ? t("now") : s < 5400 ? t("min", { n: Math.round(s / 60) }) : s < 172800 ? t("h", { n: Math.round(s / 3600) }) : t("d", { n: Math.round(s / 86400) });
+  const num = (x, d) => {
+    if (x == null || !isFinite(x)) return "—";
+    const r = d == null ? (Math.abs(x - Math.round(x)) < 0.05 ? 0 : 1) : d;
+    return Number(x).toLocaleString("en-IN", { minimumFractionDigits: r, maximumFractionDigits: r });
+  };
+  const calw = c => c ? t("cal") : t("uncal");
+  const tag = (k, s) => "**" + t(k) + "** · " + s;
+  const viaOf = ms => [...new Set(ms.map(m => m.via))].join(", ");
+  const sensorLabel = s => /^soil\d/.test(s.key) ? lab("soil") + ", " + lab("probe") + " " + s.key.slice(4) : lab(s.key, s.label);
+  const lines = [], acts = [];
+  const demoNote = () => { if (demo) lines.push(t("demo")); };
+  const bullet = s => "- " + s;
+
+  if (intent.sub === "status" || intent.sub === "overview") {
+    if (!S.hubs.length) lines.push(bullet(tag("M", t("hub_off0", { hub: "—" }))));
+    S.hubs.forEach(h => {
+      const via = (GVK_LABEL.via[h.via] && (GVK_LABEL.via[h.via][L] || h.via)) || h.via;
+      lines.push(bullet(tag("M", h.connected ? t("hub_on", { hub: h.hub, via, fw: h.fw ? t("fw", { fw: h.fw }) : "" })
+        : h.last_s != null ? t("hub_off", { hub: h.hub, ago: ago(h.last_s) }) : t("hub_off0", { hub: h.hub }))));
+    });
+    const on = real.filter(m => m.connected || m.kind === "pen"), off = real.filter(m => !m.connected && m.kind !== "pen");
+    lines.push(bullet(tag("M", t("mods", { on: on.length, all: real.length }))));
+    off.forEach(m => lines.push(bullet(tag("M", t("mod_off", { name: m.name, ago: ago(m.age_s) })))));
+    if (on.length) lines.push(bullet(off.length ? t("mod_on", { list: on.map(m => m.name).join(", ") }) : t("all_on")));
+    if (intent.sub === "overview" && S.alerts.length) lines.push(bullet(t("a_head", { n: S.alerts.length }) + " " + S.alerts.map(a => a.name + " (" + (a.kind === "silent" ? ago(a.age_s) : a.label) + ")").join(", ")));
+    acts.push({ tool: "dock.open", args: { tab: "field" } });
+    demoNote();
+    return wrap(lines, acts, viaOf(real));
+  }
+
+  if (intent.sub === "water" || intent.sub === "forecast") {
+    const soilMods = mods.filter(m => m.sensors.some(s => /^soil/.test(s.key)))
+      .sort((a, b) => (b.sensors.some(s => s.alert) - a.sensors.some(s => s.alert)) || (b.connected - a.connected) || (a.kind === "tag" ? -1 : 1));
+    if (!soilMods.length) return wrap([t("nothing")], [], viaOf(mods));
+    let line = S.ALERT.soil;
+    soilMods.forEach(m => {
+      const ss = m.sensors.filter(s => /^soil/.test(s.key));
+      const dry = ss.slice().sort((a, b) => a.value - b.value)[0];
+      const p = dry.key === "soil" ? "1" : dry.key.slice(4);
+      const below = ss.filter(s => s.alert);
+      if (below.length) {
+        below.forEach(s => lines.push(bullet(tag("M", t("w_now", { name: m.name, p: s.key === "soil" ? "1" : s.key.slice(4), v: num(s.value), at: at(s.ts), cal: calw(s.cal), line })))));
+      }
+      // The next probe to cross the line, and when.
+      const falling = ss.filter(s => !s.alert && s.to_alert_h != null).sort((a, b) => a.to_alert_h - b.to_alert_h);
+      falling.slice(0, below.length ? 1 : 2).forEach(s => {
+        lines.push(bullet(tag("M", t("w_fall", { name: m.name, p: s.key === "soil" ? "1" : s.key.slice(4), v: num(s.value), at: at(s.ts), cal: calw(s.cal), r: num(-s.trend.per_h, 1) }))));
+        lines.push(bullet(tag("Mo", t("w_fc", { n: s.trend.n, hh: num(s.trend.hours, 0), line, x: num(s.to_alert_h, s.to_alert_h < 10 ? 1 : 0) }))));
+      });
+      if (m.ai && isFinite(m.ai.water_in_h) && m.ai.water_in_h > 0) lines.push(bullet(tag("Mo", m.name + ": " + t("w_hub", { line, x: num(m.ai.water_in_h, 0) }))));
+      if (!below.length && !falling.length) lines.push(bullet(tag("M", t("w_ok", { name: m.name, v: num(dry.value), at: at(dry.ts), cal: calw(dry.cal), line }))));
+      if (intent.sub === "forecast" && !below.length && !falling.length && dry.trend) {
+        lines.push(bullet(tag("Mo", m.name + ": " + (dry.trend.per_h >= 0 ? "+" : "") + num(dry.trend.per_h, 2) + " %/h (" + dry.trend.n + " · " + num(dry.trend.hours, 0) + " h)")));
+      }
+    });
+    lines.push(bullet(tag("A", t("w_line", { line }))));
+    acts.push({ tool: "field.layer", args: { metric: "soil" } });
+    demoNote();
+    return wrap(lines, acts, viaOf(soilMods));
+  }
+
+  if (intent.sub === "trend") {
+    const want = /dust|धूल|ધૂળ|धूळ|ধুলো|air|हवा|હવા|বাতাস/i.test(low) ? /^dust$/
+      : /heat|wbgt|temp|गर्मी|तापमान|ગરમી|તાપમાન|उष्णता|তাপ/i.test(low) ? /^(wbgt|temp)$/
+      : /soil|moist|wet|water|मिट्टी|नमी|पानी|માટી|ભેજ|પાણી|माती|ओलावा|पाणी|মাটি|আর্দ্রতা|জল/i.test(low) ? /^soil/ : /^(soil\d?|dust|wbgt)$/;
+    let any = false;
+    mods.forEach(m => m.sensors.filter(s => want.test(s.key) && s.day).forEach(s => {
+      any = true;
+      lines.push(bullet(tag("M", t("trend", { name: m.name, label: sensorLabel(s), from: num(s.day.from), to: num(s.day.to), unit: s.unit,
+        hh: num((s.ts - s.day.from_ts) / 3600e3, 0), lo: num(s.day.min), hi: num(s.day.max), cal: "; " + calw(s.cal) }))));
+    }));
+    if (!any) return wrap([t("nothing")], [], viaOf(mods));
+    if (want.source.indexOf("soil") >= 0) acts.push({ tool: "field.layer", args: { metric: "soil" } });
+    demoNote();
+    return wrap(lines, acts, viaOf(mods));
+  }
+
+  if (intent.sub === "alerts") {
+    const al = S.alerts.filter(a => mods.some(m => m.dev === a.dev));
+    if (!al.length) lines.push(tag("M", t("a_none")));
+    else {
+      lines.push(t("a_head", { n: al.length }));
+      al.forEach(a => {
+        const k = a.kind === "silent" ? null : /^soil/.test(a.kind) ? "a_soil" : a.kind === "dust" ? "a_dust" : a.kind === "wbgt" ? "a_wbgt" : "a_batt";
+        lines.push(bullet(tag("M", k ? t(k, { name: a.name, label: /^soil\d/.test(a.kind) ? lab("soil") + ", " + lab("probe") + " " + a.kind.slice(4) : lab(a.kind, a.label),
+          v: num(a.value, a.d === 2 ? 2 : null), at: at(a.ts), line: a.line }) + (a.cal === false ? " (" + calw(false) + ")" : "")
+          : t("mod_off", { name: a.name, ago: ago(a.age_s) }))));
+      });
+      lines.push(bullet(tag("A", "20 % soil · 60 µg/m³ dust (CPCB 24-hour PM2.5) · 31 °C WBGT · 3.4 V battery: the Hub's own alert lines (field-kit firmware).")));
+    }
+    acts.push({ tool: "dock.open", args: { tab: "field" } });
+    demoNote();
+    return wrap(lines, acts, viaOf(mods));
+  }
+
+  if (intent.sub === "battery") {
+    mods.forEach(m => {
+      if (!m.vbat_mv) { lines.push(bullet(tag("M", t("batt_none", { name: m.name })))); return; }
+      lines.push(bullet(tag("M", t(m.batt_low ? "batt_lo" : "batt_ok", { name: m.name, v: num(m.vbat_mv / 1000, 2), at: at(m.ts), line: num(S.ALERT.vbat / 1000, 1) }))));
+      if (m.ai && isFinite(m.ai.batt_days)) lines.push(bullet(tag("Mo", m.name + ": ~" + num(m.ai.batt_days, 0) + " d (Hub estimate)")));
+    });
+    demoNote();
+    return wrap(lines, acts, viaOf(mods));
+  }
+
+  if (intent.sub === "dust" || intent.sub === "heat") {
+    const key = intent.sub === "dust" ? "dust" : "wbgt";
+    const nodes = mods.filter(m => m.sensors.some(s => s.key === key));
+    if (!nodes.length) return wrap([t("nothing")], [], viaOf(mods));
+    nodes.forEach(m => {
+      const s = m.sensors.find(x => x.key === key);
+      lines.push(bullet(tag("M", t(intent.sub, { name: m.name, v: num(s.value, s.d), at: at(s.ts), sensor: s.sensor, cal: calw(s.cal) }))));
+      if (!m.connected) lines.push(bullet(t("mod_off", { name: m.name, ago: ago(m.age_s) })));
+      if (s.day) lines.push(bullet(tag("M", t("trend", { name: m.name, label: sensorLabel(s), from: num(s.day.from, s.d), to: num(s.day.to, s.d), unit: s.unit,
+        hh: num((s.ts - s.day.from_ts) / 3600e3, 0), lo: num(s.day.min, s.d), hi: num(s.day.max, s.d), cal: "" }))));
+      const ln = key === "dust" ? S.ALERT.pm : S.ALERT.wbgt;
+      lines.push(bullet(tag("A", t((key === "dust" ? "dust" : "heat") + (s.value > ln ? "_hi" : "_lo"), { line: ln }))));
+    });
+    acts.push({ tool: "field.layer", args: { metric: key } });
+    demoNote();
+    return wrap(lines, acts, viaOf(nodes));
+  }
+
+  if (intent.sub === "compaction") {
+    const pens = real.filter(m => m.kind === "pen" && m.pushes);
+    if (!pens.length) return intent.needsPen ? null : wrap([t("c_none")], [], viaOf(real));
+    pens.forEach(m => {
+      const P = m.pushes;
+      lines.push(bullet(tag("M", t("c_hi", { name: m.name, v: num(P.median, 0), n: P.n, max: num(P.max, 0), at: at(P.last_ts) }))));
+      lines.push(bullet(tag("A", t(P.median >= S.COMPACT_KPA ? "c_hi2" : "c_lo2", { line: num(S.COMPACT_KPA, 0) }))));
+      if (m.m_from_here != null && m.m_from_here > 500) lines.push(bullet(t("c_far", { m: num(m.m_from_here, 0) })));
+    });
+    acts.push({ tool: "field.layer", args: { metric: "ci" } });
+    demoNote();
+    return wrap(lines, acts, viaOf(pens));
+  }
+  return null;
+}
+
+/* A kit question, answered, or null to let the engine have it. Follow-ups
+   ("and tag B?", "what about the node?") keep the last kit topic. */
+function gvKitAsk(msg) {
+  let it = gvKitIntent(msg);
+  if (!it && GVA.kitLast && String(msg || "").split(/\s+/).length <= 6 &&
+      /\b(tag ?[ab]|node|penetrometer|pen|hub|probe)\b|टैग|नोड|ટેગ|નોડ|टॅग|ট্যাগ|নোড/i.test(msg)) {
+    it = { sub: GVA.kitLast.sub };
+  }
+  if (!it) return null;
+  try { return gvKitAnswer(it, msg, gvAskLang(msg)); }
+  catch (e) { console.warn("kit answer failed", e); return null; }
+}
+window.gvKitAsk = gvKitAsk;
+
+/* The kit, as plain lines for the engine's FACTS block. Real readings
+   only, each naming the module, sensor, time and calibration. */
+function gvKitFacts() {
+  try {
+    const S = GV.field && GV.field.summary ? GV.field.summary() : null;
+    if (!S || !S.unlocked) return [];
+    const out = [];
+    S.modules.filter(m => !m.sim).forEach(m => {
+      const when = new Date(m.ts).toTimeString().slice(0, 5);
+      m.sensors.slice(0, 4).forEach(s => out.push("Measured by field kit " + m.name + " (" + s.sensor + (s.cal ? ", calibrated" : ", not calibrated") + ", " + when + "): " +
+        s.label.toLowerCase() + " " + (+s.value.toFixed(s.d)) + " " + s.unit));
+      if (m.pushes) out.push("Measured by field kit " + m.name + ": median peak cone index " + Math.round(m.pushes.median) + " kPa over " + m.pushes.n + " calibrated pushes");
+    });
+    S.alerts.forEach(a => { if (a.kind !== "silent") out.push("Field kit alert: " + a.name + " " + a.label.toLowerCase() + " " + (+(+a.value).toFixed(a.d || 0)) + " " + a.unit + " (alert line " + a.line + ")"); });
+    return out.slice(0, 12);
+  } catch (e) { return []; }
+}
+window.gvKitFacts = gvKitFacts;
+
+/* "WHAT WILL THIS COST, AND HOW DOES IT SCORE?" - ANSWERED FROM THE DESIGN.
+
+   The engine read this as a request to design, laid the whole park out
+   again and never gave the score (measured in the assistant evaluation).
+   The cost and the review are both computed in this page, by the same
+   computeCost and reviewDesign the Cost and Review tabs draw, so the answer
+   is quoted from them, never written. */
+const GVD_T = {
+  en: { cost: "Build cost: {total} for {area} m² ({n} trees), including contingency, design fee and GST at {gst} %.",
+        tree: "Per tree, attributable: {per}.", land: "With the land to be acquired: {land}.",
+        rev: "Design review: {score}/100, {verdict}.", flaws: "{k} issues; the most serious: {list}.", noflaw: "No issues found.",
+        ra: "Rates are the app's rate table (each line and its source are in the Cost tab); GST and contingency as set there.",
+        rr: "Scored by the Review tab's checks against the {goal} brief and this place's readings.",
+        none: "There is no design with anything placed yet, so there is nothing to cost or review. Ask me to design one, or draw it in the Studio." },
+  hi: { cost: "निर्माण लागत: {area} m² ({n} पेड़) के लिए {total}, आकस्मिक, डिज़ाइन शुल्क और {gst} % GST सहित।",
+        tree: "प्रति पेड़ (आरोपित): {per}।", land: "अधिग्रहित होने वाली ज़मीन सहित: {land}।",
+        rev: "डिज़ाइन समीक्षा: {score}/100, {verdict}।", flaws: "{k} समस्याएँ; सबसे गंभीर: {list}।", noflaw: "कोई समस्या नहीं मिली।",
+        ra: "दरें ऐप की दर-तालिका से हैं (हर पंक्ति और उसका स्रोत Cost टैब में); GST और आकस्मिक वहीं तय।",
+        rr: "Review टैब की जाँचों से, {goal} के लक्ष्य और इस जगह की रीडिंग के विरुद्ध।",
+        none: "अभी कोई डिज़ाइन नहीं है जिसमें कुछ रखा गया हो, इसलिए लागत या समीक्षा नहीं। मुझसे डिज़ाइन बनाने को कहें या Studio में बनाएँ।" },
+  gu: { cost: "બાંધકામ ખર્ચ: {area} m² ({n} વૃક્ષો) માટે {total}, આકસ્મિક, ડિઝાઇન ફી અને {gst} % GST સહિત.",
+        tree: "પ્રતિ વૃક્ષ (ફાળવેલ): {per}.", land: "સંપાદિત કરવાની જમીન સહિત: {land}.",
+        rev: "ડિઝાઇન સમીક્ષા: {score}/100, {verdict}.", flaws: "{k} સમસ્યાઓ; સૌથી ગંભીર: {list}.", noflaw: "કોઈ સમસ્યા મળી નથી.",
+        ra: "દરો ઍપના દર-કોષ્ટકમાંથી છે (દરેક લાઇન અને તેનો સ્રોત Cost ટેબમાં); GST અને આકસ્મિક ત્યાં નક્કી.",
+        rr: "Review ટેબની તપાસો દ્વારા, {goal} ના લક્ષ્ય અને આ સ્થળના રીડિંગ સામે.",
+        none: "હજી કોઈ ડિઝાઇનમાં કંઈ મૂકાયું નથી, તેથી ખર્ચ કે સમીક્ષા નથી. મને ડિઝાઇન બનાવવા કહો અથવા Studio માં દોરો." },
+  mr: { cost: "बांधकाम खर्च: {area} m² ({n} झाडे) साठी {total}, आकस्मिक, डिझाइन शुल्क आणि {gst} % GST सह.",
+        tree: "प्रति झाड (वाटप): {per}.", land: "संपादित करायच्या जमिनीसह: {land}.",
+        rev: "डिझाइन पुनरावलोकन: {score}/100, {verdict}.", flaws: "{k} त्रुटी; सर्वात गंभीर: {list}.", noflaw: "कोणतीही त्रुटी आढळली नाही.",
+        ra: "दर ॲपच्या दर-तक्त्यातून (प्रत्येक ओळ आणि तिचा स्रोत Cost टॅबमध्ये); GST आणि आकस्मिक तिथे ठरवलेले.",
+        rr: "Review टॅबच्या तपासण्यांनी, {goal} उद्दिष्ट आणि या जागेच्या रीडिंगनुसार.",
+        none: "अजून कोणत्याही डिझाइनमध्ये काही ठेवलेले नाही, त्यामुळे खर्च किंवा पुनरावलोकन नाही. मला डिझाइन करायला सांगा किंवा Studio मध्ये काढा." },
+  bn: { cost: "নির্মাণ খরচ: {area} m² ({n}টি গাছ)-এর জন্য {total}, আকস্মিক, নকশা ফি ও {gst} % GST সহ।",
+        tree: "প্রতি গাছে (বণ্টিত): {per}।", land: "অধিগ্রহণযোগ্য জমি সহ: {land}।",
+        rev: "নকশা পর্যালোচনা: {score}/100, {verdict}।", flaws: "{k}টি সমস্যা; সবচেয়ে গুরুতর: {list}।", noflaw: "কোনো সমস্যা পাওয়া যায়নি।",
+        ra: "হারগুলো অ্যাপের হার-তালিকা থেকে (প্রতিটি লাইন ও তার উৎস Cost ট্যাবে); GST ও আকস্মিক সেখানে ঠিক করা।",
+        rr: "Review ট্যাবের পরীক্ষা দিয়ে, {goal} লক্ষ্য ও এই জায়গার রিডিং অনুযায়ী।",
+        none: "এখনও কোনো নকশায় কিছু রাখা হয়নি, তাই খরচ বা পর্যালোচনা নেই। আমাকে নকশা করতে বলুন বা Studio-তে আঁকুন।" }
+};
+function gvDesignAsk(msg) {
+  const s = String(msg || "").toLowerCase();
+  if (/^\s*(please\s+)?(design|build|make|lay ?out|create|draw|plant)\b/.test(s)) return null;
+  const cost = /\b(cost|budget|price|expens|how much)|लागत|खर्च|कितने का|ખર્ચ|કિંમત|किंमत|খরচ|দাম/.test(s);
+  const rev = /\b(review|score|rating|flaws?|grade|how good)|समीक्षा|स्कोर|સમીક્ષા|સ્કોર|पुनरावलोकन|পর্যালোচনা|স্কোর/.test(s);
+  if (!cost && !rev) return null;
+  if (!/\b(this|the|my|our|it)\b|design|park|plan|डिज़ाइन|पार्क|ડિઝાઇન|પાર્ક|डिझाइन|উদ্যান|নকশা|পার্ক/.test(s)) return null;
+  const L = (function () { const l = gvAskLang(msg); return GVD_T[l] ? l : "en"; })();
+  const t = (k, o) => String(GVD_T[L][k] || GVD_T.en[k]).replace(/\{(\w+)\}/g, (_, n) => o && o[n] != null ? o[n] : "");
+  const E = { M: { en: "Measured", hi: "मापा गया", gu: "માપેલું", mr: "मोजलेले", bn: "মাপা" },
+              Mo: { en: "Modelled", hi: "मॉडल अनुमान", gu: "મોડેલ અંદાજ", mr: "मॉडेल अंदाज", bn: "মডেল অনুমান" },
+              A: { en: "Assumed", hi: "मान लिया गया", gu: "ધારેલું", mr: "गृहीत", bn: "ধরে নেওয়া" } };
+  const tag = (k, x) => "- **" + (E[k][L] || E[k].en) + "** · " + x;
+  const d = GV.design;
+  const src = "Design · computed in the page by the Cost and Review tabs (no AI model)";
+  if (!d || !d.items || !d.items.length) return { reply: t("none"), actions: [], source: src, intent: "design.cost" };
+  const money = n => n == null || !isFinite(n) ? "—" : Math.abs(n) >= 1e7 ? "₹" + (n / 1e7).toFixed(2) + " Cr" : Math.abs(n) >= 1e5 ? "₹" + (n / 1e5).toFixed(2) + " lakh" : "₹" + Math.round(n).toLocaleString("en-IN");
+  const lines = [], acts = [];
+  if (cost) {
+    const c = GV.engines.computeCost(d, GV.ctx || {});
+    const nT = d.items.filter(i => i.k === "tree").length;
+    lines.push(tag("Mo", t("cost", { total: money(c.grand), area: Math.round(d.plot ? d.plot.area_m2 : 0).toLocaleString("en-IN"), n: nT, gst: Math.round((c.gst_rate || 0) * 100) })));
+    if (c.per_tree && nT) lines.push(tag("Mo", t("tree", { per: money(c.per_tree) })));
+    if (c.grand_with_land && Math.round(c.grand_with_land) > Math.round(c.grand)) lines.push(tag("Mo", t("land", { land: money(c.grand_with_land) })));
+    lines.push(tag("A", t("ra")));
+    acts.push({ tool: "dock.open", args: { tab: "cost" } });
+  }
+  if (rev) {
+    const r = GV.engines.reviewDesign(d, GV.ctx || {});
+    lines.push(tag("Mo", t("rev", { score: Math.round(r.score), verdict: r.verdict })));
+    const order = { critical: 0, major: 1, minor: 2 };
+    const fl = (r.flaws || []).slice().sort((a, b) => (order[a.severity] || 3) - (order[b.severity] || 3));
+    lines.push("- " + (fl.length ? t("flaws", { k: fl.length, list: fl.slice(0, 2).map(f => f.title + " (" + f.severity + ")").join("; ") }) : t("noflaw")));
+    lines.push(tag("A", t("rr", { goal: r.goal || d.goal || "park" })));
+    acts.push({ tool: "dock.open", args: { tab: "review" } });
+  }
+  return { reply: lines.join("\n"), actions: acts.slice(-1), source: src, intent: rev ? "design.review" : "design.cost", lang: L };
+}
+window.gvDesignAsk = gvDesignAsk;
+
+/* "AND WHAT ABOUT NEEM?" - A SPECIES FOLLOW-UP, FROM THE SPECIES TABLE.
+   The engine carries the previous intent into a short follow-up, so after
+   an air question "and what about neem?" came back as the air answer again
+   (assistant evaluation). A short question that names a species and asks
+   for nothing else is answered from the same species table the planting,
+   cost and review use - reference values, labelled as such - with the one
+   reading here that the species is matched against. */
+function gvSpeciesAsk(msg) {
+  const s = String(msg || "").toLowerCase().trim();
+  if (s.split(/\s+/).length > 8 || /\b(plant|design|build|add|place|lay|put|remove|replace)\b/.test(s)) return null;
+  let list = [];
+  try { list = GV.engines.speciesList() || []; } catch (e) { return null; }
+  const hit = list.filter(sp => sp.type === "tree" || sp.type == null).find(sp => {
+    const n = String(sp.name || "").toLowerCase(), b = String(sp.bot || "").toLowerCase();
+    // Whole words only, by hand: species names are plain words, so no RegExp.
+    const at = n.length >= 3 ? (" " + s.replace(/[^a-z\s]/g, " ") + " ").indexOf(" " + n + " ") : -1;
+    return at >= 0 || (b && s.indexOf(b) >= 0);
+  });
+  if (!hit) return null;
+  if (!/(what about|how about|and |tell me about|about|is .* (good|ok|suitable|right)|should i|बारे|क्या|વિશે|શું|बद्दल|का\b|সম্পর্কে|কি)/.test(s) && s.split(/\s+/).length > 2) return null;
+  const L = (function () { const l = gvAskLang(msg); return ["en", "hi", "gu", "mr", "bn"].indexOf(l) >= 0 ? l : "en"; })();
+  const W = { M: { en: "Measured", hi: "मापा गया", gu: "માપેલું", mr: "मोजलेले", bn: "মাপা" },
+              A: { en: "Assumed", hi: "मान लिया गया", gu: "ધારેલું", mr: "गृहीत", bn: "ধরে নেওয়া" } };
+  const tag = (k, x) => "- **" + (W[k][L] || W[k].en) + "** · " + x;
+  const lines = [tag("A", hit.name + " (*" + hit.bot + "*): mature canopy about " + hit.canopy + " m², lives about " + hit.life +
+    " years, pollution tolerance " + hit.pol + " of 5, " + (hit.drought ? "drought-tolerant" : "not drought-tolerant") + ", " +
+    (hit.native ? "native" : "not native") + ", " + (hit.root || "moderate") + " roots" + (hit.toxic ? ", toxic parts: keep away from play areas" : "") + ".")];
+  if (hit.note) lines.push("- " + hit.note);
+  const wa = GV.ctx && GV.ctx.wa;
+  const aqi = wa && wa.aqi ? Math.round(wa.aqi.mean) : null;
+  const rain = wa && wa.climate ? Math.round(wa.climate.rain_mm_yr) : null;
+  if (aqi != null) lines.push(tag("M", "here: US AQI " + aqi + (hit.pol >= 4 ? " — " + hit.name + " is one of the high pollution-tolerance species" : " — " + hit.name + " is not among the most pollution-tolerant species") + "."));
+  if (rain != null) lines.push(tag("M", "rainfall here about " + rain.toLocaleString("en-IN") + " mm a year (ERA5, 1991–2020)" + (hit.drought ? "; it copes with dry spells." : "; plan watering through the dry months.")));
+  return { reply: lines.join("\n"), actions: [], intent: "species.one", lang: L,
+           source: "Species table (Green Vision reference values, not measured here) · readings from this area's panel · no AI model" };
+}
+window.gvSpeciesAsk = gvSpeciesAsk;
+
+/* "Open the traffic tab": a tab, not a place. The engine read "traffic tab"
+   as somewhere to fly to. */
+const GV_TABS = { area: "area", traffic: "traffic", studio: "studio", cost: "cost", review: "review", library: "gallery", gallery: "gallery",
+                  history: "history", "field kit": "field", field: "field", kit: "field" };
+function gvTabAsk(msg) {
+  const m = String(msg || "").toLowerCase().trim().replace(/[?.!]+$/, "")
+    .match(/^(?:please\s+)?(?:open|show|go to|switch to)(?:\s+me)?\s+(?:the\s+)?(area|traffic|studio|cost|review|library|gallery|history|field kit|field|kit)(?:\s+(?:tab|panel|page))?$/);
+  if (!m) return null;
+  const tab = GV_TABS[m[1]];
+  return { reply: "Opening the " + m[1] + " tab.", actions: [{ tool: "dock.open", args: { tab } }], intent: "tab.open", source: "read in the page" };
+}
+window.gvTabAsk = gvTabAsk;
+
 async function aSend(text, opts) {
   const msg = String(text || "").trim();
   if (!msg || GVA.busy) return;
@@ -24106,9 +24854,27 @@ async function aSend(text, opts) {
     };
   }
 
+  /* A FIELD KIT QUESTION IS ANSWERED FROM THE KIT, HERE.
+     The readings live in this page, not in the engine; see gvKitAsk. */
+  if (!j) {
+    const kit = gvKitAsk(msg);
+    if (kit) { vsay("Visioning — reading your field kit"); j = kit; }
+    else {
+      let des = null;
+      try { des = gvTabAsk(msg) || gvDesignAsk(msg) || gvSpeciesAsk(msg); } catch (e) { console.warn("page answer failed", e); }
+      if (des) j = des;
+    }
+  }
+
   if (!j) {
   const ac = new AbortController();
-  const killer = setTimeout(() => ac.abort(), 15000);
+  /* 30 s, not 15: the engine gives its on-device model up to 25 s
+     (GV_LLM_BUDGET_S) before answering the deterministic way, so a 15 s
+     budget here gave up on answers that were on their way - measured: four
+     of twenty evaluation questions ended in "I cannot reach the engine"
+     while the engine was running and busy. */
+  const killer = setTimeout(() => { GVA.slow = true; ac.abort(); }, 30000);
+  GVA.slow = false;
   try {
     const r = await fetch(gvEngineUrl(ASSIST_URL), {
       method: "POST",
@@ -24148,7 +24914,10 @@ async function aSend(text, opts) {
                              // short, because a context that grows without
                              // bound is what makes a fast local engine slow.
                              memory: (window.gvuMemory ? gvuMemory() : []),
-                             lang: (window.GVL && GVL.code) || "en" })
+                             // The question's own script wins over the
+                             // interface language: Gujarati typed into an
+                             // English app wants a Gujarati answer.
+                             lang: gvAskLang(msg) })
     });
     if (r.ok) j = await r.json();
   } catch (e) { /* offline, refused or timed out — handled below */ }
@@ -24169,6 +24938,15 @@ async function aSend(text, opts) {
   if (thinking) thinking.remove();
   try { delete window.gvVisionSay; } catch (e) { window.gvVisionSay = null; }
 
+  if ((!j || j.error) && GVA.slow) {
+    /* It is there, it is just busy: say that, not "start the server". */
+    aAdd("bot", aMd("The engine is running but did not finish that within 30 seconds " +
+      "(usually the on-device model busy with another request). I have not guessed - " +
+      "ask again in a moment."), "gva-err");
+    GVA.busy = false;
+    aRenderStatus();
+    return;
+  }
   if (!j || j.error) {
     GVA.online = false;
     /* On a hosted build there is no server to start, so do not prescribe

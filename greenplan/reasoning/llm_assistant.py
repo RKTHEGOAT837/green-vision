@@ -567,6 +567,16 @@ def facts_from(context: dict[str, Any] | None, place: str | None,
         add("buildings surveyed around the plot", surr.get("buildings"))
         add("roads around the plot", surr.get("roads"))
 
+    # The user's own field kit: lines the studio already wrote, each naming
+    # the module, the sensor, the time and whether it is calibrated (see
+    # gvKitFacts in index.html). Real readings only; demo data never reaches
+    # here. Capped, because a small model reads a short block better.
+    kit = c.get("field_kit")
+    if isinstance(kit, list):
+        for line in kit[:8]:
+            if isinstance(line, str) and line.strip():
+                rows.append(line.strip()[:200])
+
     for k, v in (extra or {}).items():
         add(k, v)
     return "\n".join(rows)
