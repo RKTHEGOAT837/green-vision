@@ -61,4 +61,8 @@ database_id   = "e54e8cc0-58a6-4da8-8c60-04d28b08c23c"
 
 # Secrets are NOT here. `wrangler secret put NAME` stores them encrypted on
 # Cloudflare; putting them in this file would commit them to the repo:
-#   BREVO_KEY, ADMIN_USER, ADMIN_PASS, INVITE_KEY
+#   BREVO_KEY, INVITE_KEY, TEAM_KEY
+#   ADMIN_EMAILS  optional: owner addresses the admin page cannot remove
+#   ADMIN_USER, ADMIN_PASS  the old admin password, being retired
+# The admin list itself is in D1 (kv key admin:list), managed on the admin
+# page by owners, so the addresses are not published with this file.

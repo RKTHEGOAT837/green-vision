@@ -340,7 +340,7 @@ const FALLBACK = link => `<tr><td style="padding:16px 28px 0;">
 <p style="margin:10px 0 0;font-size:11px;line-height:1.6;color:#8a9a92;">Button not working? Paste this into your browser:<br>
 <span style="word-break:break-all;color:#5c7168;">${link}</span></p></td></tr>`;
 
-function mailFor(kind, { name, link, profile, note, edition, subject, intro, steps, changes }) {
+function mailFor(kind, { name, link, profile, note, edition, subject, intro, steps, changes, code }) {
   const hi = name ? `Hello ${esc(name)},` : "Hello,";
   if (kind === "welcome" || kind === "signin") {
     const isNew = kind === "welcome";
@@ -359,6 +359,29 @@ function mailFor(kind, { name, link, profile, note, edition, subject, intro, ste
         ${FALLBACK(link)}`, "Your Green Vision sign-in link"),
       text: [hi, "", "Your Green Vision sign-in link (works once, expires in 15 minutes):",
              "", link, "", "If you did not ask to sign in, ignore this email."].join("\n")
+    };
+  }
+  if (kind === "admin") {
+    /* The code is the main thing: it is typed into the admin page, which
+       works on any device. The button opens the page and asks for one more
+       click before it signs in, so a mail scanner that follows links cannot
+       spend it. */
+    return {
+      subject: "Green Vision admin sign-in code: " + code,
+      html: SHELL(`<tr><td style="padding:14px 28px 0;">
+        <h1 style="margin:0 0 10px;font-size:20px;line-height:1.3;color:#0f2a22;font-weight:800;">Admin sign-in</h1>
+        <p style="margin:0 0 14px;font-size:14px;line-height:1.65;color:#33473f;">Your code for the Green Vision admin page:</p>
+        <p style="margin:0 0 16px;font:800 30px/1.2 Consolas,Menlo,monospace;letter-spacing:.18em;color:#0f2a22;">${esc(code)}</p>
+        <p style="margin:0 0 18px;font-size:14px;line-height:1.65;color:#33473f;">Or use the button. Either one works once, within 10 minutes.</p>
+        </td></tr>
+        ${BUTTON(link, "Sign in to the admin page")}
+        ${FALLBACK(link)}
+        <tr><td style="padding:14px 28px 0;"><p style="margin:0;font-size:12px;line-height:1.6;color:#5c7168;">
+          If you did not ask for this, ignore it: nobody can sign in without the code or the button.</p></td></tr>`,
+        "Your admin sign-in code is " + code),
+      text: ["Your Green Vision admin sign-in code: " + code, "",
+             "Or open this link (works once, within 10 minutes):", link, "",
+             "If you did not ask for this, ignore it."].join("\n")
     };
   }
   if (kind === "broadcast") {
@@ -574,6 +597,7 @@ async function fieldActivate(email, body) {
   // its owner needs to know it is spoken for, and guessing 80-bit codes is
   // not made easier by that.
   if (!row) { await new Promise(r => setTimeout(r, 600)); return json(404, { error: "that code is not valid" }); }
+  if (row.redeemed_by === "(revoked)") return json(410, { error: "that code has been withdrawn; ask for a new one" });
   if (row.redeemed_by && row.redeemed_by !== email) return json(409, { error: "that code is already activated on another account" });
   if (!row.redeemed_by) {
     const r = await DB.prepare("UPDATE field_codes SET redeemed_by = ?, redeemed_at = ? WHERE hash = ? AND redeemed_by IS NULL")
@@ -839,6 +863,418 @@ async function shopOrder(req, body) {
   return json(200, { ok: true, order: id, test });
 }
 
+/* ---------- administrators ----------
+
+   The admin page used to take one shared username and password, with a
+   fallback password written into this file (a public repository), and
+   nobody could tell which person had used it. Now:
+
+   WHO. A list of addresses in D1 (`admin:list`), each an "owner" or an
+   "admin". Owners manage the list and the API keys; admins do everything
+   else. ADMIN_EMAILS (an optional wrangler secret) names extra owners that
+   the page cannot remove, as a way back in if the list is ever emptied.
+   The list is not in the repository, so it is not published.
+
+   HOW, for people. Type your address and get a six-digit code and a
+   sign-in button by email. Codes and links last ten minutes and work once
+   (using one spends the other); five wrong codes spend the request; asking
+   is limited per address and per IP, and checking per IP. Anyone not on
+   the list gets the same answer, so the page does not reveal who the
+   administrators are, but nothing is stored and no mail is sent.
+
+   HOW, for programs (Claude). An owner makes a named API key on the page:
+   "read" or "write", expiring in at most 90 days, shown once and stored
+   only as a hash. A key can never manage administrators or keys, and dies
+   when the owner who made it is taken off the list.
+
+   Every sign-in, refusal and change is written to `admin_audit`. */
+const ADMIN_TTL_MS = 10 * 60 * 1000;
+const ADMIN_SESSION_MS = 12 * 60 * 60 * 1000;
+const ADMIN_MAX_TRIES = 5;
+const ADMIN_PAGE_DEFAULT = "https://rkthegoat837.github.io/green-vision-releases/admin.html";
+const KEY_PREFIX = "gvak_";
+
+const normEmail = e => String(e || "").trim().toLowerCase();
+function envOwners() {
+  return String(ENV.ADMIN_EMAILS || "").toLowerCase().split(/[\s,;]+/).filter(isEmail);
+}
+async function adminList() {
+  const stored = ((await get("admin:list")) || []).filter(a => a && isEmail(a.email));
+  const out = stored.map(a => ({ email: normEmail(a.email), role: a.role === "owner" ? "owner" : "admin",
+                                 added_by: a.added_by || null, at: a.at || 0, fixed: false }));
+  for (const e of envOwners()) {
+    const hit = out.find(a => a.email === e);
+    if (hit) { hit.role = "owner"; hit.fixed = true; }
+    else out.push({ email: e, role: "owner", added_by: "ADMIN_EMAILS", at: 0, fixed: true });
+  }
+  return out;
+}
+async function adminRole(email) {
+  const e = normEmail(email);
+  const a = (await adminList()).find(x => x.email === e);
+  return a ? a.role : null;
+}
+
+async function audit(who, action, detail) {
+  try {
+    await DB.prepare("CREATE TABLE IF NOT EXISTS admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, who TEXT, via TEXT, action TEXT NOT NULL, detail TEXT)").run();
+    await DB.prepare("INSERT INTO admin_audit (ts, who, via, action, detail) VALUES (?, ?, ?, ?, ?)")
+      .bind(Date.now(), String((who && who.user) || who || "").slice(0, 120), String((who && who.via) || "").slice(0, 20),
+            String(action).slice(0, 80), String(detail || "").slice(0, 300)).run();
+    if (Math.random() < 0.02)
+      await DB.prepare("DELETE FROM admin_audit WHERE ts < ?").bind(Date.now() - 365 * 864e5).run();
+  } catch { /* the audit log must never become the error */ }
+}
+
+const pwRetired = async () => !!(await get("admin:pw_retired"));
+
+/* Who is calling, and may they do this? Returns the caller, or the
+   Response to send back.
+     need "read"  - any admin session or key
+     need "write" - any admin session, a "write" key, or (until retired)
+                    the old password session
+     need "owner" - an owner, signed in as a person; never a key */
+async function gate(bearer, need, method, path) {
+  const no = () => json(401, { error: "sign in first" });
+  if (!bearer) return no();
+  let who = null;
+  if (bearer.startsWith(KEY_PREFIX)) {
+    const h = await sha256hex("gvadmkey:" + bearer);
+    const k = await getFresh("admkey:" + h);
+    if (!k) return no();
+    const role = await adminRole(k.created_by);
+    if (!role) return no();                       // its owner was removed
+    who = { user: "key:" + k.name, email: null, via: "key", role: "key", scope: k.scope, key: h.slice(0, 12) };
+    if (!k.last_used || Date.now() - k.last_used > 60e3) await set("admkey:" + h, { ...k, last_used: Date.now() });
+  } else {
+    const s = await getFresh("adm:" + bearer);
+    if (!s) return no();
+    if (s.email) {
+      const role = await adminRole(s.email);
+      if (!role) { await del("adm:" + bearer); return no(); }
+      who = { user: s.email, email: s.email, via: "email", role, scope: "write" };
+    } else {
+      if (await pwRetired()) { await del("adm:" + bearer); return no(); }
+      who = { user: s.user || "password", email: null, via: "password", role: "admin", scope: "write" };
+    }
+  }
+  if (need === "owner" && (who.via !== "email" || who.role !== "owner"))
+    return json(403, { error: "only an owner, signed in by email, can do this" });
+  if (need === "write" && who.scope !== "write")
+    return json(403, { error: "this key is read-only" });
+  if (need !== "read" && method) await audit(who, method + " " + path, "");
+  return who;
+}
+
+// Six digits, without the bias of `random % 1e6`.
+function sixDigits() {
+  const b = new Uint32Array(1);
+  for (;;) {
+    crypto.getRandomValues(b);
+    if (b[0] < 4294000000) return String(b[0] % 1000000).padStart(6, "0");
+  }
+}
+const ipHash = async req => sha256hex("gvadm:" + (req.headers.get("cf-connecting-ip") || "unknown"));
+
+async function adminRequest(req, body) {
+  const email = normEmail(body.email);
+  if (!isEmail(email) || email.length > 254) return json(400, { error: "Type your email address." });
+  const generic = () => json(200, { ok: true,
+    message: "If that address belongs to an administrator, a code is on its way. It lasts 10 minutes." });
+  const busy = () => json(429, { error: "Too many sign-in emails. Wait a few minutes and try again." });
+  if (await hitLimit("rladm:ip:" + await ipHash(req), 3600000, 10)) return busy();
+  if (!(await adminRole(email))) {
+    await audit(email, "sign-in refused", "not an administrator");
+    await new Promise(r => setTimeout(r, 250));
+    return generic();
+  }
+  if (await hitLimit("rladm:em:" + email, 600000, 3)) return busy();
+
+  const now = Date.now();
+  const code = sixDigits();
+  const link = randomToken();
+  const linkHash = await sha256hex("gvadmlink:" + link);
+  // A new request replaces the last one: only the newest email works.
+  const prev = await get("admcode:" + email);
+  if (prev && prev.link) await del("admlink:" + prev.link);
+  await set("admcode:" + email, { code: await sha256hex("gvadmcode:" + email + ":" + code),
+    link: linkHash, tries: 0, expires: now + ADMIN_TTL_MS });
+  await set("admlink:" + linkHash, { email, expires: now + ADMIN_TTL_MS });
+
+  const href = (ENV.ADMIN_PAGE || ADMIN_PAGE_DEFAULT) + "#signin=" + encodeURIComponent(link);
+  const m = mailFor("admin", { link: href, code });
+  try {
+    await sendMail({ to: email, subject: m.subject, html: m.html, text: m.text });
+  } catch (e) {
+    await del("admcode:" + email); await del("admlink:" + linkHash);
+    if (e.code === "NO_MAILER") return json(503, { error: "No email provider is configured on the Worker." });
+    return json(502, { error: "Could not send the email: " + String(e.message || e).slice(0, 160) });
+  }
+  await audit(email, "sign-in code sent", "");
+  return generic();
+}
+
+async function adminVerify(req, body) {
+  const now = Date.now();
+  const fail = async (msg, who) => {
+    await audit(who || "?", "sign-in failed", msg.slice(0, 60));
+    await new Promise(r => setTimeout(r, 300));
+    return json(401, { error: msg });
+  };
+  if (await hitLimit("rladm:try:" + await ipHash(req), 3600000, 30))
+    return json(429, { error: "Too many attempts from here. Wait an hour." });
+  let email = null;
+  if (body.link) {
+    const linkHash = await sha256hex("gvadmlink:" + String(body.link).slice(0, 100));
+    const rec = await getFresh("admlink:" + linkHash);
+    if (!rec) return fail("That sign-in link has expired or was already used. Ask for a new one.");
+    email = rec.email;
+    const c = await get("admcode:" + email);
+    await del("admlink:" + linkHash);                          // spend both
+    if (c && c.link === linkHash) await del("admcode:" + email);
+  } else {
+    email = normEmail(body.email);
+    const code = String(body.code || "").replace(/\D/g, "");
+    const c = isEmail(email) ? await getFresh("admcode:" + email) : null;
+    if (!c || code.length !== 6) return fail("That code is wrong or has expired. Ask for a new one.", email);
+    if (!sameText(c.code, await sha256hex("gvadmcode:" + email + ":" + code))) {
+      const tries = (c.tries || 0) + 1;
+      if (tries >= ADMIN_MAX_TRIES) { await del("admcode:" + email); if (c.link) await del("admlink:" + c.link); }
+      else await set("admcode:" + email, { ...c, tries });
+      return fail(tries >= ADMIN_MAX_TRIES ? "Too many wrong codes. Ask for a new one."
+                                           : "That code is wrong or has expired. Ask for a new one.", email);
+    }
+    await del("admcode:" + email);
+    if (c.link) await del("admlink:" + c.link);
+  }
+  // Checked again: someone taken off the list since asking gets nothing.
+  const role = await adminRole(email);
+  if (!role) return fail("That address is not an administrator.", email);
+  const t = randomToken();
+  await set("adm:" + t, { user: email, email, via: "email", issued: now, expires: now + ADMIN_SESSION_MS });
+  await audit({ user: email, via: "email" }, "signed in", "");
+  return json(200, { ok: true, token: t, user: email, role, expires: now + ADMIN_SESSION_MS });
+}
+
+async function adminSignOut(bearer, body) {
+  if (!bearer || bearer.startsWith(KEY_PREFIX)) return json(400, { error: "not a sign-in session" });
+  const s = await get("adm:" + bearer);
+  await del("adm:" + bearer);
+  let ended = 1;
+  if (body.all && s && s.email) {
+    const r = await DB.prepare("DELETE FROM kv WHERE k LIKE 'adm:%' AND json_extract(v, '$.email') = ?").bind(s.email).run();
+    ended += (r.meta && r.meta.changes) || 0;
+  }
+  if (s) await audit({ user: s.email || s.user, via: "email" }, body.all ? "signed out everywhere" : "signed out", "");
+  return json(200, { ok: true, ended });
+}
+
+async function adminAdmins(who, method, body) {
+  let list = await adminList();
+  if (method === "POST") {
+    const email = normEmail(body.email);
+    if (!isEmail(email) || email.length > 254) return json(400, { error: "invalid email" });
+    const stored = list.filter(a => !(a.fixed && a.added_by === "ADMIN_EMAILS"));
+    if (body.remove) {
+      const hit = list.find(a => a.email === email);
+      if (!hit) return json(404, { error: "not an administrator" });
+      if (hit.fixed) return json(400, { error: "that owner is set on the Worker (ADMIN_EMAILS) and cannot be removed here" });
+      const owners = list.filter(a => a.role === "owner" && a.email !== email);
+      if (hit.role === "owner" && !owners.length) return json(400, { error: "the last owner cannot be removed" });
+      await set("admin:list", stored.filter(a => a.email !== email).map(({ fixed, ...a }) => a));
+      // End their sessions now rather than at the next call.
+      await DB.prepare("DELETE FROM kv WHERE k LIKE 'adm:%' AND json_extract(v, '$.email') = ?").bind(email).run();
+      await audit(who, "removed administrator", email);
+    } else {
+      const role = body.role === "owner" ? "owner" : "admin";
+      if (list.length >= 25 && !list.some(a => a.email === email)) return json(400, { error: "25 administrators is the limit" });
+      const hit = stored.find(a => a.email === email);
+      if (hit && hit.role === "owner" && role === "admin" && !list.some(a => a.role === "owner" && a.email !== email))
+        return json(400, { error: "the last owner cannot be made an admin" });
+      const next = hit ? stored.map(a => a.email === email ? { ...a, role } : a)
+                       : [...stored, { email, role, added_by: who.user, at: Date.now() }];
+      await set("admin:list", next.map(({ fixed, ...a }) => a));
+      await audit(who, hit ? "changed role" : "added administrator", email + " as " + role);
+    }
+    list = await adminList();
+  }
+  return json(200, { ok: true, admins: list });
+}
+
+async function adminKeys(who, method, body) {
+  const idx = (await get("admin:keys")) || [];
+  const rows = [];
+  for (const h of idx) {
+    const k = await getFresh("admkey:" + h);
+    if (k) rows.push({ id: h.slice(0, 12), name: k.name, scope: k.scope, created_by: k.created_by,
+                       created: k.created, expires: k.expires, last_used: k.last_used || null });
+  }
+  const live = idx.filter(h => rows.some(r => r.id === h.slice(0, 12)));
+  if (method === "POST" && body.revoke) {
+    const h = live.find(x => x.slice(0, 12) === String(body.revoke));
+    if (!h) return json(404, { error: "no such key" });
+    await del("admkey:" + h);
+    await set("admin:keys", live.filter(x => x !== h));
+    await audit(who, "revoked API key", h.slice(0, 12));
+    return json(200, { ok: true, revoked: h.slice(0, 12) });
+  }
+  if (method === "POST") {
+    const name = String(body.name || "").replace(/[^\w .-]/g, "").trim().slice(0, 40);
+    if (!name) return json(400, { error: "give the key a name, e.g. Claude" });
+    const scope = body.scope === "write" ? "write" : "read";
+    const days = Math.max(1, Math.min(90, parseInt(body.days, 10) || 30));
+    if (live.length >= 10) return json(400, { error: "10 keys is the limit; revoke one first" });
+    const key = KEY_PREFIX + randomToken();
+    const h = await sha256hex("gvadmkey:" + key);
+    const now = Date.now();
+    await set("admkey:" + h, { name, scope, created_by: who.email, created: now, expires: now + days * 864e5 });
+    await set("admin:keys", [...live, h]);
+    await audit(who, "made API key", name + " (" + scope + ", " + days + " days)");
+    return json(200, { ok: true, key, id: h.slice(0, 12), name, scope, expires: now + days * 864e5 });
+  }
+  if (live.length !== idx.length) await set("admin:keys", live);
+  return json(200, { ok: true, keys: rows });
+}
+
+async function adminAudit(url) {
+  const lim = Math.min(500, Math.max(10, parseInt(url.searchParams.get("limit"), 10) || 100));
+  try {
+    const rows = (await DB.prepare("SELECT ts, who, via, action, detail FROM admin_audit ORDER BY id DESC LIMIT ?").bind(lim).all()).results || [];
+    return json(200, { ok: true, events: rows });
+  } catch { return json(200, { ok: true, events: [] }); }
+}
+
+/* ---------- Worker errors ----------
+   There is no log a person can read without a Cloudflare login, so every
+   5xx this Worker answers is kept here (the last 30 days, at most 500 rows)
+   for the admin status page. Only the path, the status and the first 300
+   characters of the error: never a body, a header or an address. */
+async function logError(method, path, status, msg) {
+  try {
+    await DB.prepare("CREATE TABLE IF NOT EXISTS worker_errors (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, method TEXT, path TEXT, status INTEGER, msg TEXT)").run();
+    await DB.prepare("INSERT INTO worker_errors (ts, method, path, status, msg) VALUES (?, ?, ?, ?, ?)")
+      .bind(Date.now(), String(method).slice(0, 8), String(path).slice(0, 120), status, String(msg || "").slice(0, 300)).run();
+    if (Math.random() < 0.1)
+      await DB.prepare("DELETE FROM worker_errors WHERE ts < ? OR id <= (SELECT MAX(id) FROM worker_errors) - 500").bind(Date.now() - 30 * 864e5).run();
+  } catch { /* logging must never become the error */ }
+}
+
+/* ---------- the admin status page ----------
+   One read-only call for "how is the app doing". Everything comes from
+   this Worker's own storage; mail health has its own routes because those
+   ask Brevo and are slower. */
+async function adminStatus() {
+  const now = Date.now(), H = 3600e3, D = 864e5;
+  const one = async (q, ...a) => { try { return await DB.prepare(q).bind(...a).first(); } catch { return null; } };
+  const all = async (q, ...a) => { try { return (await DB.prepare(q).bind(...a).all()).results || []; } catch { return []; } };
+
+  const accts = (await all("SELECT v FROM kv WHERE k LIKE 'acct:%'")).map(r => { try { return JSON.parse(r.v); } catch { return {}; } });
+  const seen = a => Math.max(a.active_at || 0, a.last_seen || 0);
+  const within = ms => accts.filter(a => now - seen(a) < ms).length;
+  const sess = await all("SELECT v FROM kv WHERE k LIKE 'sess:%'");
+  const live = new Set();
+  for (const r of sess) { try { const s = JSON.parse(r.v); if (s.expires > now) live.add(s.email); } catch {} }
+
+  await fieldEnsure();
+  const codes = await one("SELECT COUNT(*) n, SUM(CASE WHEN redeemed_by IS NOT NULL AND redeemed_by <> '(revoked)' THEN 1 ELSE 0 END) used, SUM(CASE WHEN redeemed_by = '(revoked)' THEN 1 ELSE 0 END) revoked FROM field_codes");
+  const hubs = await all("SELECT id, hub, owner, fw, created, last_seen FROM field_devices ORDER BY COALESCE(last_seen, 0) DESC LIMIT 50");
+  const rd = await one("SELECT COUNT(*) n, SUM(CASE WHEN received > ? THEN 1 ELSE 0 END) d1, SUM(CASE WHEN received > ? THEN 1 ELSE 0 END) d7, MAX(received) last FROM field_readings", now - D, now - 7 * D);
+
+  const oidx = (await get("idx:orders")) || [];
+  const orders = [];
+  for (const id of oidx.slice(-20).reverse()) {
+    const o = await get("order:" + id);
+    if (o) orders.push({ id: o.id, at: o.at, test: !!o.test, name: o.name, email: o.email, city: o.city,
+                         items: o.items, mail_error: o.mail_error || null });
+  }
+
+  const errs = await all("SELECT ts, method, path, status, msg FROM worker_errors ORDER BY id DESC LIMIT 25");
+  const e24 = await one("SELECT COUNT(*) n FROM worker_errors WHERE ts > ?", now - D);
+  const n = (await get("app:notice")) || {};
+
+  return json(200, {
+    ok: true, at: now,
+    patch: (await get("patch")) || {},
+    notice: { title: n.title || "", message: n.message || "", killed: !!n.killed, only: n.only || "",
+              latest: n.latest || "", min: n.min || "", min_managed: n.min_managed || "",
+              latest_mac: n.latest_mac || "", min_mac: n.min_mac || "", updated: n.updated || 0, by: n.by || null },
+    accounts: { total: accts.length, signed_in_ever: accts.filter(a => a.sign_ins > 0).length,
+                revoked: accts.filter(a => a.revoked).length,
+                active_24h: within(D), active_7d: within(7 * D), active_30d: within(30 * D),
+                with_live_session: live.size },
+    field: {
+      codes: { total: (codes && codes.n) || 0, activated: (codes && codes.used) || 0, revoked: (codes && codes.revoked) || 0 },
+      hubs: { total: hubs.length, online_15m: hubs.filter(h => h.last_seen && now - h.last_seen < 15 * 60e3).length,
+              seen_24h: hubs.filter(h => h.last_seen && now - h.last_seen < D).length,
+              list: hubs.map(h => ({ id: h.id, hub: h.hub, owner: h.owner, fw: h.fw, created: h.created, last_seen: h.last_seen })) },
+      readings: { total: (rd && rd.n) || 0, last_24h: (rd && rd.d1) || 0, last_7d: (rd && rd.d7) || 0, last_received: (rd && rd.last) || null }
+    },
+    shop: { total: oidx.length, recent: orders },
+    mail: { provider: ENV.BREVO_KEY ? "brevo" : ENV.RESEND_KEY ? "resend" : null, sender: SENDER },
+    errors: { last_24h: (e24 && e24.n) || 0, recent: errs },
+    admin: { count: (await adminList()).length, password_login: !(await pwRetired()) && !!(ENV.ADMIN_USER && ENV.ADMIN_PASS) }
+  });
+}
+
+/* ---------- field-kit codes, made from the admin page ----------
+   The same codes as scripts/make_kit_codes.js: 16 signs from a 31-sign
+   alphabet, shown as GV-XXXX-XXXX-XXXX-XXXX, stored only as
+   SHA-256("gvkit:" + the 16 signs) with the next kit-NNN label. The plain
+   codes are in this one response and nowhere else, so the page has to
+   print them now; a lost sheet is fixed by withdrawing its kits. */
+const KIT_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+function kitCode() {
+  let c = "";
+  const b = new Uint8Array(1);
+  while (c.length < 16) { crypto.getRandomValues(b); if (b[0] < 248) c += KIT_ALPHABET[b[0] % 31]; }
+  return c;
+}
+async function adminKitCodes(adm, body) {
+  await fieldEnsure();
+  const n = Math.max(1, Math.min(50, parseInt(body.count, 10) || 10));
+  const day = new Date().toISOString().slice(0, 10);
+  const made = (await get("kitcodes:day:" + day)) || 0;
+  if (made + n > 200) return json(429, { error: "200 codes a day is the limit." });
+  const rows = await DB.prepare("SELECT kit FROM field_codes WHERE kit LIKE 'kit-%'").all();
+  let top = 0;
+  for (const r of (rows.results || [])) { const k = parseInt(String(r.kit).slice(4), 10); if (k > top) top = k; }
+  const now = Date.now(), out = [], stmts = [];
+  for (let i = 0; i < n; i++) {
+    const c = kitCode();
+    const kit = "kit-" + String(top + 1 + i).padStart(3, "0");
+    out.push({ kit, code: "GV-" + c.match(/.{4}/g).join("-") });
+    stmts.push(DB.prepare("INSERT INTO field_codes (hash, kit, created) VALUES (?, ?, ?)").bind(await codeHash(c), kit, now));
+  }
+  await DB.batch(stmts);
+  await set("kitcodes:day:" + day, made + n);
+  const log = (await get("kitcodes:log")) || [];
+  await audit(adm, "made kit codes", out[0].kit + " to " + out[out.length - 1].kit);
+  await set("kitcodes:log", [...log, { at: now, by: adm.user, from: out[0].kit, to: out[out.length - 1].kit }].slice(-200));
+  return json(200, { ok: true, codes: out, created: now });
+}
+async function adminKitList() {
+  await fieldEnsure();
+  const rows = (await DB.prepare("SELECT kit, created, redeemed_by, redeemed_at FROM field_codes ORDER BY created DESC, kit DESC LIMIT 500").all()).results || [];
+  return json(200, { ok: true, kits: rows.map(r => ({ kit: r.kit, created: r.created,
+    state: r.redeemed_by === "(revoked)" ? "withdrawn" : r.redeemed_by ? "activated" : "unused",
+    account: r.redeemed_by && r.redeemed_by !== "(revoked)" ? r.redeemed_by : null, at: r.redeemed_at || null })),
+    log: ((await get("kitcodes:log")) || []).slice(-20).reverse() });
+}
+/* Withdraw a kit's code: it can no longer be activated, and an account it
+   was activated on loses the kit (fieldKitOf finds nothing). */
+async function adminKitRevoke(who, body) {
+  await fieldEnsure();
+  const kits = (Array.isArray(body.kits) ? body.kits : [body.kit]).map(k => String(k || "")).filter(k => /^kit-\d{3,6}$/.test(k)).slice(0, 50);
+  if (!kits.length) return json(400, { error: "name the kit, e.g. kit-011" });
+  let n = 0;
+  for (const k of kits) {
+    const r = await DB.prepare("UPDATE field_codes SET redeemed_by = '(revoked)', redeemed_at = ? WHERE kit = ?").bind(Date.now(), k).run();
+    n += (r.meta && r.meta.changes) || 0;
+  }
+  await audit(who, "withdrew kit codes", kits.join(", "));
+  return json(200, { ok: true, withdrawn: n });
+}
+
 async function handle(req) {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
 
@@ -1093,9 +1529,14 @@ async function handle(req) {
        who has an account, so it is gated on a shared credential held in the
        environment rather than on an emailed link to one of them. */
     if (method === "POST" && path === "/admin/login") {
+      /* Being retired: email sign-in replaces it. It works only while
+         ADMIN_USER and ADMIN_PASS are both set on the Worker (there is no
+         fallback password any more) and until an owner retires it. */
+      if (await pwRetired()) return json(410, { error: "password sign-in has been retired: sign in with your email" });
+      if (!ENV.ADMIN_USER || !ENV.ADMIN_PASS) return json(410, { error: "password sign-in is not configured: sign in with your email" });
       const u = String(body.username || ""), p = String(body.password || "");
-      const U = ENV.ADMIN_USER || "greenvision-admin";
-      const P = ENV.ADMIN_PASS || "ChangeThisNow!2026";
+      const U = ENV.ADMIN_USER;
+      const P = ENV.ADMIN_PASS;
       /* Constant-time-ish compare. Length is allowed to leak; the bytes are
          not, so a timing oracle cannot walk the password out character by
          character. */
@@ -1109,13 +1550,52 @@ async function handle(req) {
         return d === 0;
       };
       if (!eq(u, U) || !eq(p, P)) {
+        await audit(u.slice(0, 40) || "?", "password sign-in failed", "");
         await new Promise(r => setTimeout(r, 400));   // blunt the guessing rate
         return json(401, { error: "wrong username or password" });
       }
+      await audit({ user: u, via: "password" }, "signed in", "");
       const t = randomToken();
       await set("adm:" + t, { user: u, issued: Date.now(),
                               expires: Date.now() + 12 * 60 * 60 * 1000 });
       return json(200, { ok: true, token: t, user: u });
+    }
+
+    /* ---------- administrators: email sign-in, keys, status ---------- */
+    if (method === "POST" && path === "/admin/auth/request") return await adminRequest(req, body);
+    if (method === "POST" && path === "/admin/auth/verify") return await adminVerify(req, body);
+    if (method === "POST" && path === "/admin/signout") return await adminSignOut(bearer, body);
+    if (path.startsWith("/admin/") && ["/admin/whoami", "/admin/status", "/admin/kitcodes",
+        "/admin/kitcodes/revoke", "/admin/admins", "/admin/keys", "/admin/audit", "/admin/security"].includes(path)) {
+      const needs = {
+        "/admin/whoami": "read", "/admin/status": "read", "/admin/audit": "read",
+        "/admin/kitcodes": method === "GET" ? "read" : "write", "/admin/kitcodes/revoke": "write",
+        "/admin/admins": method === "GET" ? "read" : "owner",
+        "/admin/keys": "owner", "/admin/security": method === "GET" ? "read" : "owner"
+      };
+      if (method !== "GET" && method !== "POST") return json(405, { error: "GET or POST" });
+      const who = await gate(bearer, needs[path], method === "GET" ? null : method, path);
+      if (who instanceof Response) return who;
+      if (path === "/admin/whoami") return json(200, { ok: true, user: who.user, role: who.role, via: who.via, scope: who.scope });
+      if (path === "/admin/status") return await adminStatus();
+      if (path === "/admin/audit") return await adminAudit(url);
+      if (path === "/admin/kitcodes") return method === "GET" ? await adminKitList() : await adminKitCodes(who, body);
+      if (path === "/admin/kitcodes/revoke") return await adminKitRevoke(who, body);
+      if (path === "/admin/admins") {
+        // A key may see that there are administrators, not who they are.
+        if (who.via === "key") return json(200, { ok: true, count: (await adminList()).length });
+        return await adminAdmins(who, method, body);
+      }
+      if (path === "/admin/keys") return await adminKeys(who, method, body);
+      if (path === "/admin/security") {
+        if (method === "POST" && body.retire_password === true) {
+          await set("admin:pw_retired", { at: Date.now(), by: who.user });
+          await DB.prepare("DELETE FROM kv WHERE k LIKE 'adm:%' AND json_extract(v, '$.email') IS NULL").run();
+          await audit(who, "retired password sign-in", "");
+        }
+        return json(200, { ok: true, password_login_retired: await pwRetired(),
+                           password_login_configured: !!(ENV.ADMIN_USER && ENV.ADMIN_PASS) });
+      }
     }
 
     /* Mint a sign-in link without sending mail. ADMIN ONLY.
@@ -1131,8 +1611,8 @@ async function handle(req) {
        ordinary /auth/request route is the one users touch, and it only ever
        sends the link to the address that asked for it. */
     if (method === "POST" && path === "/admin/signin-link") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       const email = String(body.email || "").trim().toLowerCase();
       const state = String(body.state || "");
       if (!isEmail(email)) return json(400, { error: "invalid email" });
@@ -1352,8 +1832,8 @@ async function handle(req) {
     }
 
     if (method === "POST" && path === "/admin/reviews") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       const rows = (await get("app:reviews")) || [];
 
       if (body.delete) {
@@ -1402,8 +1882,8 @@ async function handle(req) {
        It needs a fine-grained token with Contents: write on the downloads
        repository, set with:  npx wrangler secret put GITHUB_TOKEN */
     if (method === "POST" && path === "/admin/reviews/media") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       if (!ENV.GITHUB_TOKEN) {
         return json(503, { error: "no GITHUB_TOKEN is set on this worker, so " +
                                   "media cannot be published" });
@@ -1480,8 +1960,8 @@ async function handle(req) {
     }
 
     if (method === "POST" && path === "/admin/traffic-key") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       const key = String(body.key || "").trim().slice(0, 200);
       await set("app:traffic_key", { key, by: adm.user, at: Date.now() });
       return json(200, { ok: true, set: !!key });
@@ -1490,8 +1970,8 @@ async function handle(req) {
     /* Whether one is set, and who set it. Never the key itself: an admin
        session is not a reason to put a live credential back on a wire. */
     if (method === "GET" && path === "/admin/traffic-key") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "read", method, path);
+      if (adm instanceof Response) return adm;
       const rec = (await get("app:traffic_key")) || {};
       return json(200, { ok: true, set: !!(rec.key), by: rec.by || null,
                          at: rec.at || 0,
@@ -1511,8 +1991,8 @@ async function handle(req) {
        stored here is the URL, the hash the app must check it against, and
        the floor it is safe on. */
     if (path === "/admin/patch") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, method === "GET" ? "read" : "write", method, path);
+      if (adm instanceof Response) return adm;
       if (method === "GET") return json(200, { ok: true, patch: (await get("patch")) || {} });
       if (method !== "POST") return json(405, { error: "POST or GET" });
       if (body.clear) { await set("patch", {}); return json(200, { ok: true, cleared: true }); }
@@ -1582,8 +2062,8 @@ async function handle(req) {
     }
 
     if (method === "POST" && path === "/admin/notice") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       const rec = {
         killed: !!body.killed,
         title: String(body.title || "").slice(0, 120),
@@ -1620,8 +2100,8 @@ async function handle(req) {
        so "the API returned ok" is not evidence of delivery. This asks Brevo
        directly and hands back its own words. */
     if (method === "GET" && path === "/admin/mailcheck") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       if (!ENV.BREVO_KEY) return json(200, { ok: false, reason: "BREVO_KEY not set" });
 
       const acct = await fetch("https://api.brevo.com/v3/account",
@@ -1672,8 +2152,8 @@ async function handle(req) {
        ?email=<address> narrows the last two to one person, which is the
        form the question is usually asked in ("MY link never came"). */
     if (method === "GET" && path === "/admin/maildiag") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "read", method, path);
+      if (adm instanceof Response) return adm;
       if (!ENV.BREVO_KEY) return json(503, { error: "no BREVO_KEY configured" });
 
       const who = String(url.searchParams.get("email") || "").trim().toLowerCase();
@@ -1759,8 +2239,8 @@ async function handle(req) {
     }
 
     if (method === "GET" && path === "/admin/mailquota") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "read", method, path);
+      if (adm instanceof Response) return adm;
       if (!ENV.BREVO_KEY) return json(503, { error: "no BREVO_KEY configured" });
       const r = await fetch("https://api.brevo.com/v3/account", {
         headers: { "api-key": ENV.BREVO_KEY, accept: "application/json" }
@@ -1807,8 +2287,8 @@ async function handle(req) {
     }
 
     if (method === "GET" && path === "/admin/users") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "read", method, path);
+      if (adm instanceof Response) return adm;
       const idx = (await get("idx:accounts")) || [];
       const rows = [];
       for (const email of idx) {
@@ -1853,8 +2333,8 @@ async function handle(req) {
        checked against the real list before anything leaves - a bulk send is
        the one mistake that cannot be withdrawn. */
     if (method === "POST" && path === "/admin/broadcast") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
 
       const subject = String(body.subject || "").trim().slice(0, 200);
       const intro = String(body.intro || "").trim().slice(0, 2000);
@@ -1916,8 +2396,8 @@ async function handle(req) {
     }
 
     if (method === "POST" && path === "/admin/revoke") {
-      const adm = bearer ? await getFresh("adm:" + bearer) : null;
-      if (!adm) return json(401, { error: "sign in first" });
+      const adm = await gate(bearer, "write", method, path);
+      if (adm instanceof Response) return adm;
       const who = String(body.email || "").trim().toLowerCase();
       if (!isEmail(who)) return json(400, { error: "invalid email" });
       const a = await get("acct:" + who);
@@ -2163,6 +2643,14 @@ async function handle(req) {
        are and the answer is no". */
     if (acct.revoked) return json(403, revokedBody(acct));
 
+    /* When this account last used the app, for "active users" on the admin
+       status page. Written at most once an hour per account, and onto the
+       same object the routes below save, so they cannot undo it. */
+    if (acct.created && (!acct.active_at || Date.now() - acct.active_at > 3600e3)) {
+      acct.active_at = Date.now();
+      await set("acct:" + email, acct);
+    }
+
     /* ---------- profile ---------- */
     if (path === "/me") {
       if (method === "GET") {
@@ -2261,7 +2749,7 @@ async function handle(req) {
       const index = (await get("lib:index")) || [];
       const mine = index.find(x => x.id === body.id);
       // Only the person who published it, or an admin, may withdraw it.
-      const admin = bearer ? await getFresh("adm:" + bearer) : null;
+      const admin = bearer && bearer.startsWith(KEY_PREFIX) ? null : await gate(bearer, "write", method, path).then(g => g instanceof Response ? null : g);
       if (mine && !admin && mine.by !== ((acct.profile || {}).name || email.split("@")[0])) {
         return json(403, { error: "not yours to remove" });
       }
@@ -2339,8 +2827,15 @@ export default {
   async fetch(req, env) {
     readEnv(env);
     try {
-      return await handle(req);
+      const res = await handle(req);
+      if (res.status >= 500) {
+        let msg = "";
+        try { msg = (await res.clone().json()).error || ""; } catch {}
+        await logError(req.method, new URL(req.url).pathname, res.status, msg);
+      }
+      return res;
     } catch (e) {
+      await logError(req.method, new URL(req.url).pathname, 500, (e && e.message) || e);
       /* Never return Cloudflare's own error page. The client reads JSON, and
          an HTML body at any status is the failure mode that made Pipedream's
          outage invisible - a 200 with a page of markup that nothing parsed. */
