@@ -16,7 +16,8 @@ export default function TabsLayout() {
   const n = kit.status.activated ? alertsOf(modulesOf(kit.readings, kit.hubs), kit.hubs, Date.now()).length : 0;
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: C.green, tabBarInactiveTintColor: C.soft,
-      headerStyle: { backgroundColor: C.bg }, headerTitleStyle: { color: C.ink, fontWeight: "800" }, sceneStyle: { backgroundColor: C.bg } }}>
+      headerStyle: { backgroundColor: C.bg }, headerTitleStyle: { color: C.ink, fontWeight: "800" }, sceneStyle: { backgroundColor: C.bg },
+      tabBarStyle: { backgroundColor: C.card, borderTopColor: C.line } }}>
       <Tabs.Screen name="index" options={{ title: "Kit", headerTitle: "Kit status", tabBarIcon: p => <KitIcon color={p.color} /> }} />
       <Tabs.Screen name="readings" options={{ title: "Readings", tabBarIcon: p => <ChartIcon color={p.color} /> }} />
       <Tabs.Screen name="alerts" options={{ title: "Alerts", tabBarBadge: n ? n : undefined, tabBarIcon: p => <BellIcon color={p.color} /> }} />

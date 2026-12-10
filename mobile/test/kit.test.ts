@@ -95,3 +95,15 @@ test("sign-in links: the callback, the emailed link, a bare token", () => {
   assert.deepEqual(parseLink("AbCdEfGhIjKlMnOpQrStUv"), { token: "AbCdEfGhIjKlMnOpQrStUv", state: null });
   assert.deepEqual(parseLink("hello"), { token: null, state: null });
 });
+
+test("tree stickers: the link round-trips and only 12-hex addresses pass", async () => {
+  const { parseSaplingId, saplingUri } = await import("../src/lib/sapling.ts");
+  assert.equal(saplingUri("A1B2C3D4E5F6"), "greenvision://sapling/a1b2c3d4e5f6");
+  assert.equal(parseSaplingId(saplingUri("a1b2c3d4e5f6")), "a1b2c3d4e5f6");
+  assert.equal(parseSaplingId(" A1B2C3D4E5F6 "), "a1b2c3d4e5f6");
+  assert.equal(parseSaplingId("https://greenvision.example/field/sapling/a1b2c3d4e5f6?x=1"), "a1b2c3d4e5f6");
+  assert.equal(parseSaplingId("greenvision://sapling/a1b2c3d4e5f"), null);
+  assert.equal(parseSaplingId("greenvision://sapling/a1b2c3d4e5f6/../x"), null);
+  assert.equal(parseSaplingId("https://evil.example/a1b2c3d4e5f6"), null);
+  assert.equal(parseSaplingId(""), null);
+});

@@ -82,7 +82,7 @@ export default function MapScreen() {
         <View style={s.pad}><P>No reading has a location yet. Set the kit's location in the Green Vision desktop app (Field kit tab); the Hub then stamps it on every reading.</P></View>
       )}
       {loc && tags.length ? (
-        <ScrollView style={{ maxHeight: 170, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: "#fff" }} contentContainerStyle={{ padding: 10 }}>
+        <ScrollView style={{ maxHeight: 170, borderTopWidth: 1, borderTopColor: C.line, backgroundColor: C.card }} contentContainerStyle={{ padding: 10 }}>
           <P fine>Sapling Tag positions are kept on this phone; the kit only reports its own location.</P>
           {tags.map(m => (
             <View key={m.dev} style={[s.row, { justifyContent: "space-between", paddingVertical: 6 }]}>

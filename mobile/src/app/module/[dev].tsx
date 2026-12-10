@@ -3,7 +3,8 @@ import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-na
 import { Stack, useLocalSearchParams } from "expo-router";
 import { useKit } from "@/lib/kitdata";
 import { ALERT, ago, fmt, metricsFor, moduleName, modulesOf, seriesOf, trustOf } from "@/lib/kit";
-import { Badge, C, Card, H, P, SimBanner, s } from "@/components/ui";
+import { Badge, Button, C, Card, H, P, SimBanner, s } from "@/components/ui";
+import { cancelNfc, nfcState, openNfcSettings, writeSticker } from "@/lib/nfc";
 import { Chart } from "@/components/Chart";
 import { Value } from "@/components/Value";
 
@@ -29,12 +30,12 @@ export default function ModuleScreen() {
         <View style={[s.row, { marginVertical: 10 }]}>
           {SPANS.map(x => (
             <Pressable key={x.k} onPress={() => setSpan(x)} style={{ paddingVertical: 7, paddingHorizontal: 16, borderRadius: 999,
-              backgroundColor: span.k === x.k ? C.green : "#fff", borderWidth: 1, borderColor: span.k === x.k ? C.green : C.line }}>
-              <Text style={{ color: span.k === x.k ? "#fff" : C.ink, fontWeight: "700" }}>{x.k}</Text>
+              backgroundColor: span.k === x.k ? C.green : C.card, borderWidth: 1, borderColor: span.k === x.k ? C.green : C.line }}>
+              <Text style={{ color: span.k === x.k ? C.onGreen : C.ink, fontWeight: "700" }}>{x.k}</Text>
             </Pressable>
           ))}
         </View>
-        {calMix ? <P fine style={{ color: "#8a5a00", marginBottom: 8 }}>This period mixes calibrated and uncalibrated readings (the sensor was calibrated part-way through).</P> : null}
+        {calMix ? <P fine style={{ color: C.warnFg, marginBottom: 8 }}>This period mixes calibrated and uncalibrated readings (the sensor was calibrated part-way through).</P> : null}
         {metricsFor(m.kind, m.last).map(met => {
           const data = seriesOf(m, met, span.ms, now);
           if (!data.length && met.get(m.last) == null) return null;
@@ -50,8 +51,35 @@ export default function ModuleScreen() {
             </Card>
           );
         })}
+        {m.kind === "tag" || m.kind === "node" ? <StickerCard dev={m.dev} /> : null}
       </ScrollView>
     </View>
+  );
+}
+
+/* Program a blank NFC sticker (NTAG213/215) for this module, to stick on its tree. */
+function StickerCard({ dev }: { dev: string }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const write = async () => {
+    setMsg(null);
+    const st = await nfcState();
+    if (st === "none") return setMsg({ ok: false, text: "This phone has no NFC." });
+    if (st === "off") { setMsg({ ok: false, text: "NFC is off. Turn it on, then try again." }); openNfcSettings(); return; }
+    setBusy(true);
+    const r = await writeSticker(dev);
+    setBusy(false);
+    if (r.ok) setMsg({ ok: true, text: "Sticker written. Tapping it with any phone that has Green Vision now opens this sapling." });
+    else if (r.why !== "cancelled") setMsg({ ok: false, text: "Couldn't write the sticker (" + r.why + "). Use a blank, unlocked NTAG213/215 sticker and hold the phone still." });
+  };
+  return (
+    <Card>
+      <H>NFC tree sticker</H>
+      <P fine>Write this module's address to a blank NFC sticker and put it on the tree. Anyone signed in to Green Vision can then tap it to see the latest soil reading.</P>
+      <Button title={busy ? "Hold the phone near the sticker…" : "Write NFC sticker"} busy={busy} onPress={write} />
+      {busy ? <Button title="Cancel" kind="ghost" onPress={() => cancelNfc()} /> : null}
+      {msg ? <P fine style={{ marginTop: 8, color: msg.ok ? C.green : C.red }}>{msg.text}</P> : null}
+    </Card>
   );
 }
 

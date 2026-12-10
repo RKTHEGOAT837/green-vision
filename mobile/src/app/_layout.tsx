@@ -4,6 +4,8 @@ import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider } from "@/lib/auth";
 import { KitProvider } from "@/lib/kitdata";
+import { ThemeProvider } from "@/lib/theme";
+import { TermsGate } from "@/components/Legal";
 import { C } from "@/components/ui";
 
 export default function Root() {
@@ -11,13 +13,26 @@ export default function Root() {
     <SafeAreaProvider>
       <AuthProvider>
         <KitProvider>
-          <StatusBar style="dark" />
-          <Stack screenOptions={{ headerTintColor: C.ink, headerStyle: { backgroundColor: C.bg }, contentStyle: { backgroundColor: C.bg } }}>
-            <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-            <Stack.Screen name="sign-in" options={{ headerShown: false }} />
-            <Stack.Screen name="auth" options={{ title: "Signing in" }} />
-            <Stack.Screen name="module/[dev]" options={{ title: "Module" }} />
-          </Stack>
+          <ThemeProvider>
+            {dark => (
+              <>
+                <StatusBar style={dark ? "light" : "dark"} />
+                {/* Keyed on the theme: switching remounts every screen in the new colours. */}
+                <Stack key={dark ? "dark" : "light"}
+                  screenOptions={{ headerTintColor: C.ink, headerStyle: { backgroundColor: C.bg }, headerTitleStyle: { color: C.ink },
+                    contentStyle: { backgroundColor: C.bg } }}>
+                  <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+                  <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+                  <Stack.Screen name="auth" options={{ title: "Signing in" }} />
+                  <Stack.Screen name="module/[dev]" options={{ title: "Module" }} />
+                  <Stack.Screen name="scan" options={{ title: "Scan a tree" }} />
+                  <Stack.Screen name="sapling/[id]" options={{ title: "Sapling" }} />
+                  <Stack.Screen name="legal" options={{ title: "Terms" }} />
+                </Stack>
+                <TermsGate />
+              </>
+            )}
+          </ThemeProvider>
         </KitProvider>
       </AuthProvider>
     </SafeAreaProvider>

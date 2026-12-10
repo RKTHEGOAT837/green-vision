@@ -22,11 +22,11 @@ const config: ExpoConfig = {
   name: "Green Vision",
   slug: "green-vision",
   owner: process.env.EXPO_OWNER || EXPO_OWNER || undefined,
-  version: "1.0.0",
+  version: "1.0.1",
   scheme: "greenvision",
   orientation: "portrait",
   icon: "./assets/icon.png",
-  userInterfaceStyle: "light",
+  userInterfaceStyle: "automatic",
   backgroundColor: "#f4f8f6",
   runtimeVersion: { policy: "appVersion" },
   updates: projectId
@@ -44,6 +44,8 @@ const config: ExpoConfig = {
         "Green Vision reads your field kit's Hub directly when your phone is on the same Wi-Fi, to show its signal, queued readings and modules.",
       UIBackgroundModes: ["remote-notification"]
     }
+    // NFC reading (NFCReaderUsageDescription and the entitlement) comes from
+    // the react-native-nfc-manager plugin below.
   },
   android: {
     package: "in.greenvision.field",
@@ -53,6 +55,7 @@ const config: ExpoConfig = {
       backgroundImage: "./assets/android-icon-background.png",
       monochromeImage: "./assets/android-icon-monochrome.png"
     },
+    versionCode: 2,             // local builds only; EAS keeps its own count
     predictiveBackGestureEnabled: false,
     permissions: ["android.permission.POST_NOTIFICATIONS"],
     blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_FINE_LOCATION",
@@ -66,7 +69,11 @@ const config: ExpoConfig = {
     "expo-router",
     "expo-secure-store",
     ["expo-notifications", { icon: "./assets/notification-icon.png", color: "#0e9f6e", defaultChannel: "alerts" }],
-    ["expo-splash-screen", { image: "./assets/splash-icon.png", imageWidth: 160, backgroundColor: "#f4f8f6" }],
+    // Tree stickers (NFC): read on Android and iPhone, write on both.
+    ["react-native-nfc-manager", { nfcPermission: "Green Vision reads the NFC sticker on a tree to show that sapling's soil readings, and writes new stickers for your Sapling Tags." }],
+    // A tree sticker (greenvision://sapling/<dev>) opens this app on that sapling.
+    "./plugins/with-sticker-intent",
+    ["expo-splash-screen", { image: "./assets/splash-icon.png", imageWidth: 160, backgroundColor: "#f4f8f6", dark: { image: "./assets/splash-icon.png", backgroundColor: "#0a1411" } }],
     // Plain http to the Hub's private address on the local Wi-Fi (Android).
     ["expo-build-properties", { android: { usesCleartextTraffic: true } }]
   ],

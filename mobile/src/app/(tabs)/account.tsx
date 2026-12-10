@@ -1,11 +1,12 @@
 import React, { useState } from "react";
-import { Linking, ScrollView, Text, View } from "react-native";
+import { Linking, Pressable, ScrollView, Text, View } from "react-native";
 import { router } from "expo-router";
 import * as Application from "expo-application";
 import * as Updates from "expo-updates";
 import * as Notifications from "expo-notifications";
 import { useAuth } from "@/lib/auth";
 import { useKit } from "@/lib/kitdata";
+import { ThemePref, useTheme } from "@/lib/theme";
 import { checkNow } from "@/lib/updates";
 import { unregisterPush, projectId } from "@/lib/push";
 import { Brand, Button, C, Card, H, P, s } from "@/components/ui";
@@ -42,6 +43,7 @@ export default function Account() {
         {demo ? <Button kind="ghost" title={user ? "Back to my kit" : "Leave the demo"} onPress={() => { setDemo(false); if (!user) router.replace("/sign-in"); }} /> : null}
         {user ? <Button kind="ghost" title="Sign out" onPress={out} /> : null}
       </Card>
+      <Appearance />
       <Card>
         <H>App version</H>
         <P fine>Version {Application.nativeApplicationVersion || "?"} (build {Application.nativeBuildVersion || "?"}){"\n"}
@@ -58,9 +60,30 @@ export default function Account() {
       <Card>
         <H>Help and privacy</H>
         <P fine>The app reads your kit's readings from your Green Vision account and, on the same Wi-Fi, from the Hub itself. It stores your sign-in on this phone only, and sends your account a push token if you turn on alerts.</P>
+        <Button kind="ghost" title="Terms of Use" onPress={() => router.push({ pathname: "/legal", params: { doc: "terms" } })} />
+        <Button kind="ghost" title="Privacy Policy" onPress={() => router.push({ pathname: "/legal", params: { doc: "privacy" } })} />
         <Button kind="ghost" title="Email support" onPress={() => Linking.openURL("mailto:" + SUPPORT + "?subject=" + encodeURIComponent("Green Vision app"))} />
         {user ? <Button kind="danger" title="Delete my account" onPress={() => Linking.openURL("mailto:" + SUPPORT + "?subject=" + encodeURIComponent("Delete my Green Vision account") + "&body=" + encodeURIComponent("Please delete the Green Vision account " + user.email + " and its data, including field kit readings."))} /> : null}
       </Card>
     </ScrollView>
+  );
+}
+
+function Appearance() {
+  const { pref, setPref } = useTheme();
+  const opts: { k: ThemePref; label: string }[] = [{ k: "system", label: "Automatic" }, { k: "light", label: "Light" }, { k: "dark", label: "Dark" }];
+  return (
+    <Card>
+      <H>Appearance</H>
+      <View style={{ flexDirection: "row", backgroundColor: C.neutralBg, borderRadius: 10, padding: 3 }}>
+        {opts.map(o => (
+          <Pressable key={o.k} onPress={() => setPref(o.k)} accessibilityRole="radio" accessibilityState={{ selected: pref === o.k }}
+            style={{ flex: 1, paddingVertical: 9, borderRadius: 8, alignItems: "center", backgroundColor: pref === o.k ? C.card : "transparent" }}>
+            <Text style={{ fontWeight: "700", color: pref === o.k ? C.green : C.soft }}>{o.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <P fine style={{ marginTop: 8 }}>Automatic follows your phone's dark mode setting.</P>
+    </Card>
   );
 }

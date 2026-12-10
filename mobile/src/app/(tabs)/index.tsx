@@ -24,6 +24,8 @@ export default function KitScreen() {
       {kit.demo ? <SimBanner /> : null}
       <ScrollView contentContainerStyle={s.pad} refreshControl={<RefreshControl refreshing={kit.loading} onRefresh={kit.refresh} />}>
         <Fetched />
+        <Button title="Scan a tree's NFC sticker" kind="ghost" onPress={() => router.push("/scan")} />
+        <View style={{ height: 10 }} />
         {!kit.hubs.length ? (
           <Card emphasis>
             <View style={s.row}><Dot on={false} big /><Text style={{ fontWeight: "800", fontSize: 16, color: C.ink }}>Hub</Text><Badge text="Not connected" tone="off" /></View>

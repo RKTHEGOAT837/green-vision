@@ -227,6 +227,32 @@ until `EAS_PROJECT_ID` is set.
   Windows long paths are on. Fix: in Android Studio → SDK Manager → SDK
   Tools, tick "Show Package Details" and install **CMake 3.31.6** (ninja
   1.12 handles long paths). Then add `cmake.dir=C\:/gvmsdk/cmake/3.31.6`
-  to `android/local.properties`.
+  to `android/local.properties`. (On this PC it is unpacked from Google's
+  `cmake-3.31.6-windows.zip`, sha1 1efbef16…, at `C:\gvcmake`, so the line
+  is `cmake.dir=C\:/gvcmake`.)
+- **Phone APK small enough to send:** build arm64 only with compressed
+  native libraries, 16 MB instead of 57 MB:
+  `gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a -Pexpo.useLegacyPackaging=true`.
+  A local release APK is signed with the debug key: fine for testing,
+  but it cannot be updated by the Play Store build (uninstall it first).
+- **`expo prebuild` rewrites `android/`:** keep a copy of
+  `android/local.properties` (and the wrapper's `distributionUrl` if it
+  points at a local Gradle zip) and put them back afterwards.
 - Or skip all of this: `eas build -p android --profile preview` builds the
   APK on EAS's Linux machines.
+
+## NFC tree stickers (1.0.1)
+
+- A sticker holds `greenvision://sapling/<12-hex module address>` plus an
+  Android application record for `in.greenvision.field`. Write one from a
+  Sapling Tag's or Field Node's page ("Write NFC sticker"); use blank,
+  unlocked NTAG213/215 stickers.
+- Tapping a sticker: on Android it opens the app on that sapling even when
+  it is closed (`plugins/with-sticker-intent.js` adds the NDEF_DISCOVERED
+  filter). On iPhone, scan from Kit → "Scan a tree's NFC sticker"
+  (iOS background reading only opens https links).
+- It reads `GET /field/sapling/<dev>` (signed-in accounts only). For a module
+  in your own kit the app shows the full readings instead.
+- NFC is native code: it needs a new store/APK build, never an OTA update.
+  iOS needs the "NFC Tag Reading" capability on the App ID; EAS turns it on
+  from the entitlement when it manages credentials.
