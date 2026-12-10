@@ -9438,18 +9438,35 @@ const GOAL_WORD = {
    still ranks, just without soil. */
 GV._spRank = { key: null, order: null, why: null };
 
+/* The soil the field kit measured here (signed-in, activated, real readings
+   only), or undefined. */
+function rankMeasured() {
+  return (window.GV && GV.field && GV.field.measuredAt)
+    ? (GV.field.measuredAt(GV.aoi ? GV.aoi.lat : 0, GV.aoi ? GV.aoi.lon : 0) || undefined) : undefined;
+}
+
+/* ONE KEY FOR THE ENGINE'S SPECIES ORDER, used by everything that asks
+   "is the order we hold for this place?".
+
+   The order is stored under a key that includes the kit's measured soil,
+   but the 2D panel and the 3D palette compared it with a key WITHOUT it.
+   With a kit reporting soil at the plot the two never matched: the panel
+   asked again, the cache answered at once, the answer redrew the panel,
+   which asked again - an endless chain of promise callbacks that froze the
+   whole window right after "Design a 1 hectare park" (assistant
+   evaluation, 1.9.34). It also meant the engine's soil-aware order was
+   silently never used for exactly the people who had measured their soil. */
 function aoiRankKey(goal) {
   if (!GV.aoi) return null;
-  return round(GV.aoi.lat, 3) + "/" + round(GV.aoi.lon, 3) + "/" + goal;
+  const measured = rankMeasured();
+  return round(GV.aoi.lat, 3) + "/" + round(GV.aoi.lon, 3) + "/" + goal +
+    (measured && measured.soil_pct != null ? "/m" + Math.round(measured.soil_pct / 5) : "");
 }
 
 async function engineSpeciesRanking(ctx, goal) {
-  // Soil the field kit measured here (signed-in, activated, real readings only).
-  const measured = (window.GV && GV.field && GV.field.measuredAt)
-    ? (GV.field.measuredAt(GV.aoi ? GV.aoi.lat : 0, GV.aoi ? GV.aoi.lon : 0) || undefined) : undefined;
-  const key0 = aoiRankKey(goal);
-  if (!key0) return null;
-  const key = key0 + (measured && measured.soil_pct != null ? "/m" + Math.round(measured.soil_pct / 5) : "");
+  const measured = rankMeasured();
+  const key = aoiRankKey(goal);
+  if (!key) return null;
   if (GV._spRank.key === key) return GV._spRank.order;
   const wa = ctx && ctx.wa ? ctx.wa : null;
   const body = {
@@ -9568,8 +9585,9 @@ function drawStudioPanel() {
   // Ask the engine for its soil-aware order in the background; it repaints
   // the palette in place if it comes back with something different.
   if (GV.aoi && GV._spRank.key !== aoiRankKey(goal)) {
+    const had = GV._spRank.key;
     engineSpeciesRanking(ctx, goal).then(o => {
-      if (o && dockTab === "studio") drawStudioPanel();
+      if (o && GV._spRank.key !== had && dockTab === "studio") drawStudioPanel();
     }).catch(() => {});
   }
 
@@ -19810,8 +19828,9 @@ function buildPalette() {
   const goal = (window.state && window.state.goal) || "park";
   if (GV.aoi && typeof engineSpeciesRanking === "function" &&
       GV._spRank.key !== aoiRankKey(goal)) {
+    const had = GV._spRank.key;
     engineSpeciesRanking(GV.ctx || {}, goal)
-      .then(o => { if (o && B) buildPalette(); })
+      .then(o => { if (o && B && GV._spRank.key !== had) buildPalette(); })
       .catch(() => {});
   }
   const cats = [];

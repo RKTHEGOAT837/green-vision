@@ -2170,6 +2170,26 @@ check("and never against a rate-limited public mirror",
       "if (!window.__gvEngineOrigin && location.protocol === \"file:\") return;" in _h51)
 
 
+# ---- 52. the Studio froze after a design when the kit had measured soil ----
+# The engine's species order was cached under a key with the kit's soil
+# ("/m4") and compared with one without it, so every redraw re-asked, the
+# cache answered at once, and the answer redrew: an endless promise chain
+# that locked the window (assistant evaluation, 2026-12-10).
+section("52. the species-order key is the same everywhere")
+_h52 = (ROOT / "index.html").read_text(encoding="utf-8")
+_k = _h52[_h52.index("function aoiRankKey(goal) {"):]
+_k = _k[:_k.index("\n}\n")]
+check("the key includes the kit's measured soil", "rankMeasured()" in _k and "/m" in _k)
+_r = _h52[_h52.index("async function engineSpeciesRanking("):]
+_r = _r[:_r.index("\n}\n")]
+check("the cache is stored under that same key", "const key = aoiRankKey(goal);" in _r)
+check("and no second key is built beside it", "key0" not in _r)
+check("the 2D panel redraws only for a new order",
+      "if (o && GV._spRank.key !== had && dockTab === \"studio\") drawStudioPanel();" in _h52)
+check("and so does the 3D palette",
+      "if (o && B && GV._spRank.key !== had) buildPalette();" in _h52)
+
+
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 62)
 print("  %d passed, %d failed" % (len(PASS), len(FAIL)))

@@ -168,11 +168,15 @@ const apiServer = http.createServer((req, res) => {
 
 app.whenReady().then(async () => {
   const apiPort = await new Promise(r => apiServer.listen(0, "127.0.0.1", () => r(apiServer.address().port)));
-  const mkWin = () => new BrowserWindow({ width: 1400, height: 900, show: false,
+  const mkWin = () => new BrowserWindow({ width: 1400, height: 900, show: !!process.env.EVAL_SHOW,
     webPreferences: { preload: path.join(__dirname, "preload.js"), additionalArguments: ["--gv-version=1.6.4"],
       contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false,
       partition: "assisteval-" + Date.now() } });
   let win = mkWin();
+  // EVAL_CONSOLE=1: the page's console, timestamped (diagnosis only).
+  const t00 = Date.now();
+  const tap = w => { if (process.env.EVAL_CONSOLE) w.webContents.on("console-message", (e, lvl, msg) => console.log("CON", ((Date.now() - t00) / 1000).toFixed(1), String(msg).slice(0, 220))); };
+  tap(win);
   /* Every call into the page has a deadline. A page that stops answering
      (the 1.9.33 studio did, after re-laying a park in answer to a cost
      question) is recorded as a failed answer, and the page is loaded again
@@ -182,7 +186,7 @@ app.whenReady().then(async () => {
   const results = [];
   // fresh: a hung page cannot even be reloaded, so its window is replaced.
   const setup = async (fresh) => {
-    if (fresh) { try { win.webContents.forcefullyCrashRenderer(); } catch (e) {} try { win.destroy(); } catch (e) {} win = mkWin(); }
+    if (fresh) { try { win.webContents.forcefullyCrashRenderer(); } catch (e) {} try { win.destroy(); } catch (e) {} win = mkWin(); tap(win); }
     await win.loadFile(PAGE);
     let ready = false;
     for (let i = 0; i < 160 && !ready; i++) { ready = await js("!!(window.GV && GV.field && window.GVA && window.map)"); if (!ready) await sleep(250); }
@@ -250,7 +254,39 @@ app.whenReady().then(async () => {
       // and an answer asked mid-load is honestly "not loaded yet").
       if (!item.kit) { for (let i = 0; i < 60; i++) { if (await js(`!!(GV.ctx && GV.ctx.wa && GV.ctx.wa.aqi && GV.ctx.veg)`)) break; await sleep(1000); } }
       if (ENGINE) await js(`(() => { window.__gvEngineOrigin = ${JSON.stringify(ENGINE)}; GVA.origin = ${JSON.stringify(ENGINE)}; })()`);
+      /* EVAL_PROBE=<step>: run one of known()'s steps alone, with a deadline,
+         to find which one stops the page (diagnosis only). */
+      if (process.env.EVAL_PROBE && item.id === process.env.EVAL_PROBE_AT) {
+        const steps = { snap: "JSON.stringify(GV.act.snapshot()).length", db: "JSON.stringify(GV.field._db()).length",
+          pbody: "((document.getElementById('pBody')||{}).innerText||'').length",
+          field: "(GV.ui.field(), (document.getElementById('gvDockBody')||{}).innerText.length)",
+          area: "(GV.ui.area(), (document.getElementById('gvDockBody')||{}).innerText.length)", nop: "1" };
+        steps.design = "(async () => { const t = Date.now(); await GVA.ask(\"Design a 1 hectare park\"); return Date.now() - t; })()"; steps.cache = "GV._sites && GV._sites.cache ? GV._sites.cache.size : -1";
+        for (const k of process.env.EVAL_PROBE.split(",")) {
+          const t = Date.now();
+          try { const v = await js(steps[k], 60000); console.log("PROBE", k, "ok", v, (Date.now() - t) + "ms"); }
+          catch (e) { console.log("PROBE", k, "FAILED", e.message, (Date.now() - t) + "ms");
+            // Where is it stuck? Pause the page and print its call stack.
+            try {
+              const dbg = win.webContents.debugger; dbg.attach("1.3");
+              const got = new Promise(r => dbg.on("message", (ev, m, p) => { if (m === "Debugger.paused") r(p); }));
+              await dbg.sendCommand("Debugger.enable"); await dbg.sendCommand("Debugger.pause");
+              const p = await Promise.race([got, sleep(20000).then(() => null)]);
+              if (!p) console.log("STACK none (pause not delivered)");
+              else for (const f of p.callFrames.slice(0, 25)) console.log("STACK", f.functionName || "(anon)", "line", f.location.lineNumber + 1, "col", f.location.columnNumber);
+            } catch (e2) { console.log("STACK error", e2.message); }
+            break; }
+        }
+        break;
+      }
       const kn = await known();
+      // EVAL_TRACE=1: log every assistant tool call and when it settles (diagnosis only).
+      if (process.env.EVAL_TRACE) await js(`(() => { if (window.__trace) return; window.__trace = 1;
+        for (const k of Object.keys(A_TOOLS)) { const f = A_TOOLS[k]; if (typeof f !== "function") continue;
+          A_TOOLS[k] = function (...a) { const t = performance.now(); console.log("TOOL start " + k + " " + JSON.stringify(a[0] || {}).slice(0, 120));
+            let r; try { r = f.apply(this, a); } catch (e) { console.log("TOOL throw " + k + " " + e); throw e; }
+            Promise.resolve(r).then(() => console.log("TOOL end " + k + " " + Math.round(performance.now() - t) + "ms"), e => console.log("TOOL fail " + k + " " + e));
+            console.log("TOOL sync " + k + " " + Math.round(performance.now() - t) + "ms"); return r; }; } })()`);
       const t0 = Date.now();
       let r;
       try {
@@ -296,6 +332,15 @@ app.whenReady().then(async () => {
         results.push({ id: item.id, q: item.q, lang: item.lang || "en", kit: !!item.kit, ms: 170000, reply: "[page hung before the question]",
           footer: "", source: "", correctness: 0, failed: ["page hung"], grounded: 1, untraced: [], numbers: 0, sourced: false });
         console.log(item.id + " HUNG before asking; reloading the page");
+        try {
+          const dbg = win.webContents.debugger; dbg.attach("1.3");
+          const got = new Promise(r => dbg.on("message", (ev, m, p) => { if (m === "Debugger.paused") r(p); }));
+          await dbg.sendCommand("Debugger.enable"); await dbg.sendCommand("Debugger.pause");
+          const p = await Promise.race([got, sleep(20000).then(() => null)]);
+          if (!p) console.log("STACK none (pause not delivered)");
+          else for (const f of p.callFrames.slice(0, 25)) console.log("STACK", f.functionName || "(anon)", "line", f.location.lineNumber + 1, "col", f.location.columnNumber);
+          try { dbg.detach(); } catch (e3) {}
+        } catch (e2) { console.log("STACK error", e2.message); }
         await setup(true);
       }
     }
