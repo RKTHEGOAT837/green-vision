@@ -16,7 +16,7 @@
      BREVO_KEY         Brevo API key            (secret)
      ADMIN_USER        admin username           (secret)
      ADMIN_PASS        admin password           (secret)
-     INVITE_KEY        shared secret for /invite (secret)
+     INVITE_KEY        no longer used: invitations are sent from the admin page
      SENDER_EMAIL      verified Brevo sender
      SITE_URL          the studio, for email images
      DOWNLOAD_URL      the page people are sent to
@@ -1144,6 +1144,74 @@ async function adminAudit(url) {
     const rows = (await DB.prepare("SELECT ts, who, via, action, detail FROM admin_audit ORDER BY id DESC LIMIT ?").bind(lim).all()).results || [];
     return json(200, { ok: true, events: rows });
   } catch { return json(200, { ok: true, events: [] }); }
+}
+
+/* ---------- invite a colleague, from the admin page ----------
+   Creates (or updates) the account and emails the branded invitation.
+   This used to be POST /invite behind one shared INVITE_KEY, with the
+   key's fallback value written into this public file; it now needs an
+   administrator signed in by email (not an API key, since it sends mail
+   to any address typed), is audited, and is limited to 50 a day. */
+async function inviteColleague(body, who) {
+  const day = new Date().toISOString().slice(0, 10);
+  const sentToday = (await get("invites:day:" + day)) || 0;
+  if (sentToday >= 50) return json(429, { error: "50 invitations a day is the limit." });
+  const to = String(body.email || "").trim().toLowerCase();
+  if (!isEmail(to) || to.length > 254 || to.split("@")[0].length > 64) return json(400, { error: "invalid email" });
+
+  const now = Date.now();
+  const prof = {};
+  for (const k of ["name", "org", "role", "city", "state"]) {
+    const v = String(body[k] || "").trim();
+    if (v) prof[k] = v.slice(0, 200);
+  }
+  const had = await get("acct:" + to);
+  /* Inviting somebody whose access was revoked does not restore it, and
+     must not look as though it did. Un-revoking is a deliberate act on
+     the admin page, not a side effect of re-sending an invitation. */
+  if (had && had.revoked) return json(409, {
+    error: "revoked",
+    message: "Access for " + to + " has been revoked. Restore it on the " +
+             "admin page before inviting them again."
+  });
+  const merged = { ...((had && had.profile) || {}), ...prof };
+  // ...had first, for the same reason as /auth/request above.
+  await set("acct:" + to, {
+    ...(had || {}),
+    email: to, profile: merged,
+    created: (had && had.created) || now, updated: now,
+    sign_ins: (had && had.sign_ins) || 0
+  });
+  if (!had) {
+    const idx = (await get("idx:accounts")) || [];
+    if (!idx.includes(to)) await set("idx:accounts", [...idx, to]);
+  }
+
+  /* Managed unless the sender explicitly asks for the open build.
+
+     The default matters. An invitation is the one path where somebody
+     who is not the author ends up with a copy, and the whole point of
+     being able to revoke their access is that it works - which it only
+     does in the managed edition. Defaulting to the open build would
+     mean the common case silently produced the one where revocation
+     leaves a fully working planner behind. */
+  const edition = String(body.edition || "managed").toLowerCase() === "open"
+    ? "open" : "managed";
+  const m = mailFor("invite", {
+    name: merged.name ? String(merged.name).split(" ")[0] : null,
+    profile: { ...merged, email: to },
+    note: String(body.note || "").trim().slice(0, 600),
+    edition
+  });
+  try { await sendMail({ to, subject: m.subject, html: m.html, text: m.text }); }
+  catch (e) {
+    if (e.code === "NO_MAILER") return json(503, {
+      error: "No email provider configured. Set BREVO_KEY on the Worker." });
+    return json(502, { error: "Could not send: " + e.message });
+  }
+  await set("invites:day:" + day, sentToday + 1);
+  await audit(who, "invited", to + " (" + edition + ")" + (had ? " - existing account" : ""));
+  return json(200, { ok: true, sent: to, isNew: !had, edition });
 }
 
 /* ---------- Worker errors ----------
@@ -2490,64 +2558,17 @@ async function handle(req) {
     /* ---------- field-kit shop order (public, no payment) ---------- */
     if (method === "POST" && path === "/shop/order") return shopOrder(req, body);
 
-    /* ---------- invite a colleague (key-gated) ---------- */
+    /* ---------- the old invite route: retired ----------
+       Invitations are sent from the admin page now (POST /admin/invite).
+       This answers every caller, key or no key, with where to go. */
     if (method === "POST" && path === "/invite") {
-      const KEY = ENV.INVITE_KEY || "SKKJPWnWu5reNl9UBfrVUUl_n4wQ9htJ";
-      if (String(body.key || "") !== KEY) return json(403, { error: "bad key" });
-      const to = String(body.email || "").trim().toLowerCase();
-      if (!isEmail(to)) return json(400, { error: "invalid email" });
-
-      const now = Date.now();
-      const prof = {};
-      for (const k of ["name", "org", "role", "city", "state"]) {
-        const v = String(body[k] || "").trim();
-        if (v) prof[k] = v.slice(0, 200);
-      }
-      const had = await get("acct:" + to);
-      /* Inviting somebody whose access was revoked does not restore it, and
-         must not look as though it did. Un-revoking is a deliberate act on
-         the admin page, not a side effect of re-sending an invitation. */
-      if (had && had.revoked) return json(409, {
-        error: "revoked",
-        message: "Access for " + to + " has been revoked. Restore it on the " +
-                 "admin page before inviting them again."
-      });
-      const merged = { ...((had && had.profile) || {}), ...prof };
-      // ...had first, for the same reason as /auth/request above.
-      await set("acct:" + to, {
-        ...(had || {}),
-        email: to, profile: merged,
-        created: (had && had.created) || now, updated: now,
-        sign_ins: (had && had.sign_ins) || 0
-      });
-      if (!had) {
-        const idx = (await get("idx:accounts")) || [];
-        if (!idx.includes(to)) await set("idx:accounts", [...idx, to]);
-      }
-
-      /* Managed unless the sender explicitly asks for the open build.
-
-         The default matters. An invitation is the one path where somebody
-         who is not the author ends up with a copy, and the whole point of
-         being able to revoke their access is that it works - which it only
-         does in the managed edition. Defaulting to the open build would
-         mean the common case silently produced the one where revocation
-         leaves a fully working planner behind. */
-      const edition = String(body.edition || "managed").toLowerCase() === "open"
-        ? "open" : "managed";
-      const m = mailFor("invite", {
-        name: merged.name ? String(merged.name).split(" ")[0] : null,
-        profile: { ...merged, email: to },
-        note: String(body.note || "").trim().slice(0, 600),
-        edition
-      });
-      try { await sendMail({ to, subject: m.subject, html: m.html, text: m.text }); }
-      catch (e) {
-        if (e.code === "NO_MAILER") return json(503, {
-          error: "No email provider configured. Set BREVO_KEY on the Worker." });
-        return json(502, { error: "Could not send: " + e.message });
-      }
-      return json(200, { ok: true, sent: to, isNew: !had, edition });
+      return json(410, { error: "Invitations have moved to the admin page: " + (ENV.ADMIN_PAGE || ADMIN_PAGE_DEFAULT) + "#invite" });
+    }
+    if (method === "POST" && path === "/admin/invite") {
+      const who = await gate(bearer, "write", method, path);
+      if (who instanceof Response) return who;
+      if (who.via !== "email") return json(403, { error: "invitations need an administrator signed in by email, not an API key" });
+      return await inviteColleague(body, who);
     }
 
     /* ---------- team feed: live context between teammates' Claude sessions ----------

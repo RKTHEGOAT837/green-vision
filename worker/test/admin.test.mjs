@@ -279,5 +279,38 @@ check("an ADMIN_EMAILS address is an owner", r.status === 200 && r.j.role === "o
 r = await call("/admin/admins", { method: "POST", token: rescue, body: { email: "rescue@example.com", remove: true } });
 check("...that the page cannot remove", r.status === 400, r);
 
+// ---- 8. Invitations moved from /invite to the admin page ----
+r = await call("/invite", { method: "POST", body: { key: "SKKJPWnWu5reNl9UBfrVUUl_n4wQ9htJ", email: "colleague@example.com" } });
+check("the old /invite route is retired, even with the old key", r.status === 410 && /admin page/.test(r.j.error), r);
+env.INVITE_KEY = "configured-secret";
+r = await call("/invite", { method: "POST", body: { key: "configured-secret", email: "colleague@example.com" } });
+check("...and with the configured key", r.status === 410, r);
+delete env.INVITE_KEY;
+check("no account was made by the old route", !kv("acct:colleague@example.com"), "");
+r = await call("/admin/invite", { method: "POST", body: { email: "colleague@example.com" } });
+check("inviting needs an admin", r.status === 401, r);
+r = await call("/admin/invite", { method: "POST", token: writeKey, body: { email: "colleague@example.com" } });
+check("an API key cannot send invitations", r.status === 403, r);
+let nInv = sent.length;
+r = await call("/admin/invite", { method: "POST", token: rescue, body: { email: " Colleague@Example.com ", name: "Meera Iyer", org: "BBMP", note: "Welcome aboard" } });
+check("an admin invites a colleague", r.status === 200 && r.j.sent === "colleague@example.com" && r.j.isNew && r.j.edition === "managed", r);
+check("one invitation email goes to them", sent.length === nInv + 1 && lastMail().to[0].email === "colleague@example.com" &&
+  /access to Green Vision/.test(lastMail().subject) && lastMail().htmlContent.includes("Welcome aboard"), lastMail() && lastMail().subject);
+check("their account is created with the profile", kv("acct:colleague@example.com")?.profile?.org === "BBMP" &&
+  kv("idx:accounts").includes("colleague@example.com"), kv("acct:colleague@example.com"));
+r = await call("/admin/invite", { method: "POST", token: rescue, body: { email: "user@example.com", edition: "open" } });
+check("an existing account can be invited again, open edition", r.status === 200 && !r.j.isNew && r.j.edition === "open", r);
+await call("/admin/revoke", { method: "POST", token: rescue, body: { email: "colleague@example.com" } });
+nInv = sent.length;
+r = await call("/admin/invite", { method: "POST", token: rescue, body: { email: "colleague@example.com" } });
+check("a revoked account is not re-invited", r.status === 409 && sent.length === nInv, r);
+r = await call("/admin/invite", { method: "POST", token: rescue, body: { email: "nope" } });
+check("a bad address is refused", r.status === 400, r);
+r = await call("/admin/audit", { token: rescue });
+check("invitations are audited", r.j.events.some(e => e.action === "invited" && /colleague@example.com/.test(e.detail)), "");
+putKv("invites:day:" + new Date().toISOString().slice(0, 10), 50);
+r = await call("/admin/invite", { method: "POST", token: rescue, body: { email: "fifty-one@example.com" } });
+check("50 invitations a day is the limit", r.status === 429, r);
+
 console.log(fails ? fails + " FAILED" : "all passed");
 process.exit(fails ? 1 : 0);
