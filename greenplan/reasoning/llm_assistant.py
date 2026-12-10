@@ -65,6 +65,7 @@ _STATE: dict[str, Any] = {
     "load_s": None,
     "error": None,
     "loading": False,
+    "large_error": None,  # why the chosen larger model did not load, if it did not
 }
 _LOCK = threading.Lock()
 # One generation at a time. The species picker, the AI writing helpers and
@@ -74,18 +75,97 @@ _LOCK = threading.Lock()
 _GEN_LOCK = threading.Lock()
 
 
+# THE LARGER MODEL, OPTIONAL.
+# The installer carries the 1.5B model (NSIS stops at 2 GB). Anyone whose
+# computer can carry more may download the 7B once, from Intel's OpenVINO
+# repository, into their own data folder, and switch to it. Measured on the
+# assistant's facts-only benchmark (tests/assist_model_bench.py, 2026-12-10)
+# it gets the judgement questions right that the 1.5B gets wrong (a dust
+# reading over the alert line, a figure it does not have) but scores the
+# same overall and is no better in hi/gu/mr; it is about 2.4x slower (8.4 s
+# median on the iGPU) and peaks at 4.9 GB of memory, so it is never the
+# default and never downloaded unasked.
+LARGE_NAME = "qwen2.5-7b-instruct-int4-ov"
+SMALL_NAME = "qwen2.5-1.5b-instruct-int4-ov"
+
+
+def _media_root() -> Path:
+    try:
+        from ..config import user_data_dir  # noqa: PLC0415
+        return user_data_dir() / "models" / "media"
+    except Exception:
+        return Path(os.environ.get("TEMP") or ".") / "greenvision-models"
+
+
+def large_dir() -> Path:
+    return _media_root() / LARGE_NAME
+
+
+def large_ready() -> bool:
+    d = large_dir()
+    return (d / "openvino_model.xml").is_file() and (d / ".complete").is_file()
+
+
+def _choice_file() -> Path:
+    return _media_root() / "assistant-model.json"
+
+
+def choice() -> str:
+    """'large' or 'small': what the reader chose. Small unless they chose."""
+    try:
+        import json  # noqa: PLC0415
+        return "large" if json.loads(_choice_file().read_text(encoding="utf-8")).get("use") == "large" else "small"
+    except Exception:
+        return "small"
+
+
+def _small_dir() -> Path:
+    """The packaged engine's own models folder, or the repository layout."""
+    root = Path(__file__).resolve().parent.parent.parent
+    return root / "models" / "openvino" / SMALL_NAME
+
+
 def _model_dir() -> Path:
     """Where the weights live.
 
-    The environment wins, then the packaged engine's own models folder, then
-    the repository layout. The desktop build ships the model beside the
-    engine, so the second of those is the one that answers in an install.
+    The environment wins (a developer's override). Then the larger model, but
+    only if the reader chose it, its download finished, and it has not
+    already failed to load on this computer - in which case the small one
+    answers and info() says why. Then the packaged small model.
     """
     env = os.environ.get("GV_LLM_DIR")
     if env:
         return Path(env)
-    root = Path(__file__).resolve().parent.parent.parent
-    return root / "models" / "openvino" / "qwen2.5-1.5b-instruct-int4-ov"
+    if choice() == "large" and large_ready() and not _STATE.get("large_error"):
+        return large_dir()
+    return _small_dir()
+
+
+def use(size: str) -> dict[str, Any]:
+    """Switch between the packaged model and the downloaded larger one.
+
+    Drops the compiled pipeline (under the generation lock, so no answer is
+    cut off) and starts loading the chosen one in the background."""
+    import json  # noqa: PLC0415
+    size = "large" if size == "large" else "small"
+    if size == "large" and not large_ready():
+        return {"ok": False, "reason": "the larger model is not downloaded yet"}
+    try:
+        _choice_file().parent.mkdir(parents=True, exist_ok=True)
+        _choice_file().write_text(json.dumps({"use": size}), encoding="utf-8")
+    except Exception as exc:
+        return {"ok": False, "reason": "could not save the choice: %s" % exc}
+    # The swap waits for any answer being written to finish (the pipeline is
+    # not re-entrant), so it runs in the background: the button returns at
+    # once instead of hanging for as long as a 7B paragraph takes.
+    def swap() -> None:
+        with _GEN_LOCK:
+            _STATE.update({"pipe": None, "device": None, "load_s": None, "error": None,
+                           "large_error": None})
+        warm()
+
+    threading.Thread(target=swap, name="gv-llm-swap", daemon=True).start()
+    return {"ok": True, "use": size}
 
 
 def available() -> bool:
@@ -173,6 +253,12 @@ def _load() -> Any:
         except Exception as exc:                       # try the next device
             last = exc
             log.warning("assistant LLM would not load on %s: %s", dev, exc)
+    if d == large_dir():
+        # The larger model would not load here (usually memory). Say so, and
+        # answer with the packaged model rather than not at all.
+        _STATE["large_error"] = str(last or "no device would load the model")
+        log.warning("larger model failed; falling back to %s", SMALL_NAME)
+        return _load()
     _STATE["pipe"] = False
     _STATE["error"] = str(last or "no device would load the model")
     return False
@@ -211,6 +297,10 @@ def info() -> dict[str, Any]:
         "load_s": _STATE["load_s"],
         "model": _model_dir().name if available() else None,
         "error": _STATE["error"],
+        "choice": choice(),
+        "size": "large" if _model_dir() == large_dir() else "small",
+        "large_ready": large_ready(),
+        "large_error": _STATE.get("large_error"),
     }
 
 

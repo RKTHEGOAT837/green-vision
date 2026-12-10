@@ -598,6 +598,28 @@ def extract_place(msg: str) -> str | None:
                     r"(field|node|nodes|hub|hubs|kit|tags?|probes?|sensors?|modules?|"
                     r"penetrometer|devices?|saplings?)(\s+[ab0-9])?", place, re.I):
         return None
+    # Words that follow "in", "at" or "around" in an ordinary question and are
+    # never places. "How does a tree cool the air around it?" flew to "it",
+    # "...walking in summer?" to "summer" and "in two sentences, why..." to
+    # "two sentences" - and the question itself was never answered, by any
+    # model (larger-model test, 2026-12-10). A counted thing ("two
+    # sentences", "5 years") is a quantity, not an address; "Sector 17"
+    # still passes because its number comes second.
+    if re.fullmatch(
+        r"((the|a|an|this|that|my|our|your)\s+)*"
+        r"(it|its|them|this|that|these|those|they|one|ones|general|total|short|brief|detail|details|"
+        r"summer|winter|monsoon|spring|autumn|rain|rains|the rain|morning|evening|afternoon|night|day|days|"
+        r"daytime|week|weeks|month|months|year|years|future|past|time|long run|long term|short term|"
+        r"english|hindi|gujarati|marathi|bengali|tamil|telugu|kannada|malayalam|punjabi|odia|urdu|"
+        r"words?|sentences?|points?|lines?|numbers?|figures?|percent|percentage|kg|tonnes?|"
+        r"plain words|simple words|simple terms|plain english|layman'?s terms|short)"
+        r"(\s+\w+)?", place, re.I) and not re.match(r"(sector|ward|phase|block)\b", place, re.I):
+        return None
+    if re.match(r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|few|several|many)\s+"
+                r"(sentences?|words?|lines?|points?|steps?|years?|months?|weeks?|days?|hours?|minutes?|"
+                r"trees?|saplings?|species|metres?|meters?|km|kilometres?|hectares?|acres?|percent)\b",
+                place, re.I):
+        return None
     return place[:120]
 
 

@@ -2190,6 +2190,58 @@ check("and so does the 3D palette",
       "if (o && B && GV._spRank.key !== had) buildPalette();" in _h52)
 
 
+# ---- 53. the optional larger assistant model (1.6.6) ----------------------
+# A button in the assistant offers Qwen2.5 7B, with what it needs and how
+# this computer compares; it is never downloaded unasked, the built-in model
+# stays one click away, and every sentence names the model that wrote it.
+section("53. the larger assistant model is optional, honest and switchable")
+_h53 = (ROOT / "index.html").read_text(encoding="utf-8")
+_ai53 = (ROOT / "greenplan" / "reasoning" / "ai_tools.py").read_text(encoding="utf-8")
+_llm53 = (ROOT / "greenplan" / "reasoning" / "llm_assistant.py").read_text(encoding="utf-8")
+_as53 = (ROOT / "greenplan" / "reasoning" / "assistant.py").read_text(encoding="utf-8")
+check("the 7B comes from Intel's OpenVINO repository",
+      '"repo": "OpenVINO/Qwen2.5-7B-Instruct-int4-ov"' in _ai53)
+_media = _ai53[_ai53.index("MEDIA = {"):_ai53.index("}\n", _ai53.index("MEDIA = {"))]
+check("it is not part of the voice-and-photo download", "7B" not in _media and "assist" not in _media)
+check("a dropped download resumes", '"Range": "bytes=%d-" % have' in _ai53)
+check("and the disk is checked before it starts", "not enough free disk space" in _ai53)
+check("the card states the requirements and this computer's specs",
+      "function gvAssistCardHTML(st)" in _h53 and "This computer" in _h53 and "ASSIST_NEEDS" in _ai53)
+check("the button stays hidden on engines that cannot offer it",
+      'id="gvaModel" aria-label="Assistant model"' in _h53 and "b.hidden = !(st && st.assist);" in _h53)
+check("a larger model that will not load falls back to the built-in one",
+      '_STATE["large_error"] = str(last' in _llm53 and "return _load()" in _llm53)
+check("switching does not wait for an answer being written",
+      'threading.Thread(target=swap, name="gv-llm-swap"' in _llm53)
+check("the 7B has a full name for credits", '"qwen2.5-7b-instruct-int4-ov": "Qwen 2.5 7B Instruct' in _h53)
+check("AI-written chat answers credit the model in use, not a fixed one",
+      'gvModelName(window.gvActiveLLM ? gvActiveLLM() : "")' in _h53
+      and 'gvModelName("qwen2.5-1.5b-instruct-int4-ov")' not in _h53)
+check("the larger model gets longer deadlines",
+      "? 60000 : 30000;" in _h53 and "? 120000 : 60000);" in _h53)
+check("its release note is 1.6.6's", '"1.6.6": {' in _h53)
+# Backspace characters where "\b" was meant made two regexes match nothing:
+# the example-name guardrail, and a place-word rule (2026-12-10).
+check("no stray control characters in the engine's reasoning code",
+      not any(ord(c) < 32 and c not in "\r\n\t" for c in _ai53 + _as53 + _llm53))
+check("the example-name guardrail has its word boundaries",
+      r're.findall(r"\b[A-Z][a-z]{3,}\b"' in _ai53)
+try:
+    sys.path.insert(0, str(ROOT))
+    from greenplan.reasoning.assistant import extract_place as _xp
+    for _q, _want in [("How does a tree cool the air around it?", None),
+                      ("Why is shade important for people walking in summer?", None),
+                      ("In two sentences, why native trees?", None),
+                      ("How much CO2 in 5 years?", None),
+                      ("Explain this in Hindi", None),
+                      ("Take me to Vastrapur", "Vastrapur"),
+                      ("go to Sector 17", "Sector 17"),
+                      ("trees in Ahmedabad", "Ahmedabad"),
+                      ("near rajpath club find empty land", "rajpath club")]:
+        check("  place in %r is %r" % (_q, _want), _xp(_q) == _want, _xp(_q))
+except Exception as _e:
+    check("extract_place imports", False, str(_e))
+
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 62)
 print("  %d passed, %d failed" % (len(PASS), len(FAIL)))

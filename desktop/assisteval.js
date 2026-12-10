@@ -261,10 +261,15 @@ app.whenReady().then(async () => {
           pbody: "((document.getElementById('pBody')||{}).innerText||'').length",
           field: "(GV.ui.field(), (document.getElementById('gvDockBody')||{}).innerText.length)",
           area: "(GV.ui.area(), (document.getElementById('gvDockBody')||{}).innerText.length)", nop: "1" };
+        steps.card = "(async () => { try { gvFlagSet(\"welcome.v1\", true); closeSheet(); await new Promise(r => setTimeout(r, 2500)); closeSheet(); } catch (e) {} aToggle(true); await gvAssistButtonSync(); await gvAssistCard(true); const c = document.getElementById('gvaModelCard'); const st = await (await fetch(gvEngineUrl('/api/ai/status'))).json(); console.log('STATUS ' + JSON.stringify(st.assist).slice(0,300)); console.log('HTMLLEN ' + (c ? c.outerHTML.length + ' ' + c.outerHTML : -1)); return (document.getElementById('gvaModel').hidden ? 'BUTTON HIDDEN | ' : 'button shown | ') + (c ? c.innerText : 'no card'); })()";
+        steps.explain = "(async () => { await GVAI.ready(true); GVAI.applyFlags && GVAI.applyFlags(); const b = document.getElementById('pExplainAI'); if (!b) return 'no button'; b.click(); const out = document.getElementById('pExplainOut'); for (let i = 0; i < 120; i++) { await new Promise(r => setTimeout(r, 1000)); if (out && out.querySelector('.gv-aisub') && !out.querySelector('.gv-aiwait')) break; } return out ? out.innerText.split(String.fromCharCode(10)).join(' / ') : 'no output'; })()";
+        steps.back = "(async () => { const E = " + JSON.stringify(ENGINE || "") + "; const b = document.querySelector('.gvm-use'); if (!b) return 'no switch button'; const label = b.innerText, want = b.dataset.use; b.click(); let st = null; for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 1000)); try { st = await (await fetch(E + '/api/ai/status')).json(); } catch (e) { continue; } if (st.assist.active === want && st.write.loaded) break; } await gvAssistCard(true); return 'clicked [' + label + '] -> engine answering with ' + (st && st.write.model) + ' (' + (st && st.assist.active) + ', loaded ' + (st && st.write.loaded) + ') | card: ' + ((document.querySelector('.gvm-now') || {}).innerText || '').split(String.fromCharCode(10)).join(' '); })()";
+        steps.ask = "(async () => { await GVAI.ready(true); await GVA.ask(" + JSON.stringify(process.env.EVAL_Q || "Why do streets with trees feel calmer?") + "); const b = [...document.querySelectorAll('#gvaBody .gva-msg.gva-bot:not(.gva-think)')].pop(); return b ? b.innerText.split(String.fromCharCode(10)).join(' / ') : 'no reply'; })()";
         steps.design = "(async () => { const t = Date.now(); await GVA.ask(\"Design a 1 hectare park\"); return Date.now() - t; })()"; steps.cache = "GV._sites && GV._sites.cache ? GV._sites.cache.size : -1";
         for (const k of process.env.EVAL_PROBE.split(",")) {
+          if (ENGINE) await js(`(() => { window.__gvEngineOrigin = ${JSON.stringify(ENGINE)}; GVA.origin = ${JSON.stringify(ENGINE)}; })()`);
           const t = Date.now();
-          try { const v = await js(steps[k], 60000); console.log("PROBE", k, "ok", v, (Date.now() - t) + "ms"); }
+          try { const v = await js(steps[k], 180000); console.log("PROBE", k, "ok", v, (Date.now() - t) + "ms"); }
           catch (e) { console.log("PROBE", k, "FAILED", e.message, (Date.now() - t) + "ms");
             // Where is it stuck? Pause the page and print its call stack.
             try {
@@ -277,6 +282,7 @@ app.whenReady().then(async () => {
             } catch (e2) { console.log("STACK error", e2.message); }
             break; }
         }
+        if (process.env.EVAL_SHOT) { await js(`(() => { const st = document.createElement("style"); st.textContent = "#gvSheetWrap{display:none!important}"; document.head.appendChild(st); })()`); await sleep(800); const img = await win.webContents.capturePage(); fs.writeFileSync(process.env.EVAL_SHOT, img.toPNG()); console.log("SHOT", process.env.EVAL_SHOT); }
         break;
       }
       const kn = await known();

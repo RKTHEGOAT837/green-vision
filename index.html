@@ -998,7 +998,8 @@ async function gvAI(task, facts, extra) {
     return { ok: false, old: !!GVAI.status.old,
              reason: GVAI.status.old ? "this install predates on-device AI writing" : "the engine is not running" };
   return gvAIPost("/api/ai/write", Object.assign({
-    task, facts, lang: (window.GVL && GVL.code) || "en" }, extra || {}), 60000);
+    task, facts, lang: (window.GVL && GVL.code) || "en" }, extra || {}),
+    /7b/i.test(gvActiveLLM()) ? 120000 : 60000);    // the larger model writes ~2.4x slower
 }
 window.gvAI = gvAI;
 
@@ -1009,21 +1010,30 @@ window.GV_AI_ICON = GV_AI_ICON;
    owed the name of whatever wrote the sentence they are reading. */
 const GV_MODEL_NAME = {
   "qwen2.5-1.5b-instruct-int4-ov": "Qwen 2.5 1.5B Instruct (Alibaba Qwen, INT4)",
+  "qwen2.5-7b-instruct-int4-ov": "Qwen 2.5 7B Instruct (Alibaba Qwen, INT4)",
   "whisper-small-int8-ov": "Whisper small (OpenAI, INT8)",
   "internvl2-1b-int4-ov": "InternVL2 1B (Shanghai AI Lab, INT4)"
 };
 function gvModelName(id) { return GV_MODEL_NAME[id] || id || "the local model"; }
 window.gvModelName = gvModelName;
+/* Which language model the engine is answering with right now: the built-in
+   1.5B, or the 7B if the reader downloaded it and switched (1.6.6). A
+   sentence is credited to the model that wrote it, never to a fixed name. */
+function gvActiveLLM() {
+  const w = window.GVAI && GVAI.status && GVAI.status.write;
+  return (w && w.model) || "qwen2.5-1.5b-instruct-int4-ov";
+}
+window.gvActiveLLM = gvActiveLLM;
 /* The engine's own source tag, said in words. */
 function gvEngineSourceLabel(src) {
   const t = String(src || "");
   if (/^openvino-local \(written/.test(t)) {
     const dev = (t.match(/\(written on this machine, (\w+)\)/) || [])[1];
     return "Species: Green Vision matcher (soil, rainfall, air quality). Reason AI-written by " +
-      gvModelName("qwen2.5-1.5b-instruct-int4-ov") + " via Intel OpenVINO on " + gvDeviceName(dev) + ", checked against the cell’s figures";
+      gvModelName(gvActiveLLM()) + " via Intel OpenVINO on " + gvDeviceName(dev) + ", checked against the cell’s figures";
   }
   if (/^offline-engine/.test(t)) return "Green Vision offline engine — rule-based, no AI model used";
-  if (/^openvino-local/.test(t)) return "Green Vision engine with " + gvModelName("qwen2.5-1.5b-instruct-int4-ov") + " via Intel OpenVINO";
+  if (/^openvino-local/.test(t)) return "Green Vision engine with " + gvModelName(gvActiveLLM()) + " via Intel OpenVINO";
   return "Engine · " + (t || "local");
 }
 window.gvEngineSourceLabel = gvEngineSourceLabel;
@@ -1213,6 +1223,135 @@ document.addEventListener("click", async ev => {
   }
   GVAI.poll();
 });
+
+/* THE ASSISTANT'S LARGER MODEL: AN OFFER WITH THE SPECS SPELT OUT.
+
+   The installer carries Qwen2.5 1.5B (NSIS stops at 2 GB). The engine can
+   download the 7B once, from Intel's OpenVINO repository on Hugging Face,
+   check every file's SHA-256, and switch to it (/api/ai/fetch, job
+   "assist"). This card says what it costs - download, memory, disk, speed -
+   what it buys, measured, and whether THIS computer can carry it, from the
+   engine's own reading of the machine. Nothing is downloaded unasked, and
+   the built-in model stays one click away. Engines before 1.6.6 have no
+   "assist" block in /api/ai/status; the button then does not appear. */
+const GV_ASSIST_MEASURED = {
+  // tests/assist_model_bench.py: 9 questions (place and field kit facts;
+  // en, hi, gu, mr, bn), facts-only prompt, Intel Core 5 210H, 16 GB,
+  // integrated graphics, OpenVINO 2025 on the GPU.
+  // Measured 2026-12-10: median reply 3.5 s (1.5B) and 8.4 s (7B) on the
+  // GPU; the 7B peaked at 4.9 GB of memory; it loaded in 2-3 minutes the
+  // first time (kernel compile, little free memory) and about 7 s after.
+  // On the processor alone the 7B took about 15 s for a two-sentence reply.
+  small: { name: "Qwen2.5 1.5B", reply_s: 3.5 },
+  large: { name: "Qwen2.5 7B", reply_s: 8.4, cpu_reply_s: 15, ram_used_gb: 4.9 }
+};
+
+function gvAssistCardHTML(st) {
+  const a = st && st.assist;
+  if (!a) return "";
+  const e = x => String(x == null ? "" : x).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const M = GV_ASSIST_MEASURED, need = a.needs || {}, pc = a.pc || {}, L = a.large || {};
+  const dl = L.download || {};
+  const running = dl.state === "running", failed = dl.state === "failed";
+  const usingLarge = a.active === "large";
+  const tick = ok => ok == null ? '<i class="gvm-q">?</i>' : ok ? '<i class="gvm-ok">✓</i>' : '<i class="gvm-no">✗</i>';
+  const gb = x => x == null ? "unknown" : x + " GB";
+  const rows = [
+    ["Memory (RAM)", need.ram_gb + " GB or more", gb(pc.ram_gb), pc.ram_gb == null ? null : pc.ram_gb >= need.ram_gb - 1],
+    // While the larger model is loaded, its own ~5 GB is part of what is
+    // used, so "free now" would count it against itself.
+    usingLarge
+      ? ["Free memory while it runs", "about " + need.free_ram_gb + " GB", "in use now (it takes about " + M.large.ram_used_gb + " GB)", true]
+      : ["Free memory while it runs", "about " + need.free_ram_gb + " GB", gb(pc.free_ram_gb) + " free now", pc.free_ram_gb == null ? null : pc.free_ram_gb >= need.free_ram_gb],
+    ["Disk space", need.disk_gb + " GB free", gb(pc.disk_free_gb) + " free", L.present ? true : pc.disk_free_gb == null ? null : pc.disk_free_gb >= need.disk_gb],
+    ["Graphics", need.gpu, (pc.gpus && pc.gpus.length) ? pc.gpus.join(", ") : "none OpenVINO can use (processor only)", (pc.gpus && pc.gpus.length) ? true : false]
+  ];
+  const verdict = a.verdict === "no"
+    ? '<p class="gvm-verdict gvm-v-no"><b>This computer cannot run it well:</b> ' + e((a.why || []).join("; ")) + ". The built-in model keeps answering.</p>"
+    : a.verdict === "slow"
+    ? '<p class="gvm-verdict gvm-v-slow"><b>It will run, slowly:</b> ' + e((a.why || []).join("; ")) + ".</p>"
+    : '<p class="gvm-verdict gvm-v-ok"><b>This computer meets the requirements.</b>' +
+      (!usingLarge && pc.free_ram_gb != null && pc.free_ram_gb < need.free_ram_gb ? " Close other big programs before you use it: only " + e(pc.free_ram_gb) + " GB of memory is free right now." : "") + "</p>";
+  const pct = dl.total ? Math.round(dl.done / dl.total * 100) : 0;
+  let action;
+  if (running) {
+    action = '<div class="gvm-bar"><i style="width:' + pct + '%"></i></div><p class="gvm-sub">Downloading ' +
+      Math.round((dl.done || 0) / 1048576) + " of " + Math.round((dl.total || 0) / 1048576) + " MB" +
+      (dl.retries ? " (connection dropped " + dl.retries + "×, resumed)" : "") + "… you can keep working; it resumes if the connection drops.</p>";
+  } else if (!L.present) {
+    action = '<button class="gv-btn gv-btn-primary gvm-get"' + (a.verdict === "no" ? " disabled" : "") + ">Download the larger model (" +
+      e(need.download_gb) + " GB)</button>" +
+      (failed ? '<p class="gvm-sub gvm-err">The download stopped: ' + e(dl.error) + "</p>" : "") +
+      '<p class="gvm-sub">One time, from Intel’s OpenVINO models on Hugging Face (' + e(L.repo) + "), every file checked against its published SHA-256. After that it works offline.</p>";
+  } else if (usingLarge) {
+    action = '<button class="gv-btn gv-btn-ghost gvm-use" data-use="small">Back to the built-in model</button>';
+  } else {
+    action = '<button class="gv-btn gv-btn-primary gvm-use" data-use="large">Use the larger model</button>' +
+      '<p class="gvm-sub">Downloaded. The first answer after switching loads it: two or three minutes the very first time, a few seconds after that.</p>';
+  }
+  return '<div class="gvm-card" id="gvaModelCard">' +
+    '<div class="gvm-head"><b>Assistant model</b><button class="gvm-x" aria-label="Close">×</button></div>' +
+    '<p class="gvm-now">Answering now: <b>' + e(usingLarge ? M.large.name + " (downloaded)" : M.small.name + " (built in)") + "</b>" +
+    (L.error ? '<br><span class="gvm-err">The larger model would not start here (' + e(L.error) + "), so the built-in one is answering.</span>" : "") + "</p>" +
+    '<p class="gvm-what"><b>Better judgement with ' + e(M.large.name) + ".</b> On our test questions it got right the ones that need a " +
+    "judgement, which the built-in model got wrong: it said a dust reading above the alert line was a concern instead of calling it " +
+    "acceptable, and said when it had no figure instead of inventing one. It was no better in Hindi, Gujarati or Marathi, and it is " +
+    "slower: about " + e(M.large.reply_s) + " s a reply instead of " + e(M.small.reply_s) + " s (about " + e(M.large.cpu_reply_s) +
+    " s without a graphics chip). Questions about your field kit and the figures in the panels are read straight from your data " +
+    "either way; the model writes the other answers, from those facts only.</p>" +
+    '<table class="gvm-specs"><tr><th></th><th>Needs</th><th>This computer</th><th></th></tr>' +
+    rows.map(r => "<tr><td>" + e(r[0]) + "</td><td>" + e(r[1]) + "</td><td>" + e(r[2]) + "</td><td>" + tick(r[3]) + "</td></tr>").join("") +
+    "</table>" + verdict + action +
+    '<p class="gvm-fine">Measured on an Intel Core 5 210H laptop with 16 GB and integrated graphics; it used about ' + e(M.large.ram_used_gb) +
+    " GB of memory while answering. Both models run on this computer, offline; nothing you ask leaves it.</p></div>";
+}
+
+async function gvAssistCard(open) {
+  const body = document.getElementById("gvaModelSlot");
+  if (!body) return;
+  let card = document.getElementById("gvaModelCard");
+  if (open === false || (open == null && card)) { if (card) card.remove(); return; }
+  let st = null;
+  try { st = await (await fetch(gvEngineUrl("/api/ai/status"), { cache: "no-cache" })).json(); } catch (e) {}
+  if (st && window.GVAI) GVAI.status = st;     // credits follow a switch at once
+  const html = gvAssistCardHTML(st);
+  if (!html) { if (window.toast) toast("The larger model needs Green Vision 1.6.6 or later."); return; }
+  card = document.getElementById("gvaModelCard");
+  if (card) card.outerHTML = html; else body.insertAdjacentHTML("afterbegin", html);
+  card = document.getElementById("gvaModelCard");
+  card.scrollIntoView({ block: "nearest" });
+  const dl = st.assist.large.download || {};
+  if (dl.state === "running" && !gvAssistCard._t) gvAssistCard._t = setTimeout(() => { gvAssistCard._t = 0; if (document.getElementById("gvaModelCard")) gvAssistCard(true); }, 1500);
+}
+window.gvAssistCard = gvAssistCard;
+
+document.addEventListener("click", async ev => {
+  const t = ev.target;
+  if (!t.closest) return;
+  if (t.closest("#gvaModel")) { ev.preventDefault(); gvAssistCard(); return; }
+  if (t.closest(".gvm-x")) { gvAssistCard(false); return; }
+  const get = t.closest(".gvm-get"), use = t.closest(".gvm-use");
+  if (!get && !use) return;
+  (get || use).disabled = true;
+  const res = await gvAIPost("/api/ai/fetch", use ? { job: "assist", use: use.dataset.use } : { job: "assist" }, 20000);
+  if (!res || res.ok === false) {
+    if (window.toast) toast("Could not " + (use ? "switch" : "start the download") + ": " + ((res && res.reason) || "engine not running"));
+  } else if (use && window.toast) {
+    toast(use.dataset.use === "large" ? "Switching to the larger model; the first answer loads it." : "Back to the built-in model.");
+  }
+  gvAssistCard(true);
+});
+
+/* The header button appears only when the engine offers the choice. */
+async function gvAssistButtonSync() {
+  const b = document.getElementById("gvaModel");
+  if (!b) return;
+  let st = null;
+  try { st = await (await fetch(gvEngineUrl("/api/ai/status"), { cache: "no-cache" })).json(); } catch (e) {}
+  b.hidden = !(st && st.assist);
+  if (st && st.assist) b.classList.toggle("on", st.assist.active === "large");
+}
+window.gvAssistButtonSync = gvAssistButtonSync;
 
 function gvPickImage() {
   return new Promise(res => {
@@ -4571,6 +4710,31 @@ path.gv-surf:hover{ filter:drop-shadow(0 0 4px #12b981); }
 .gv-aioffer.busy .gv-aibar{ display:block; }
 .gv-aibar i{ display:block; height:100%; width:3%; background:var(--brand); transition:width .6s; }
 #gvaPanel .gv-aioffer{ padding:0 14px 12px; }
+/* The assistant's model card (larger model offer, specs, switch). */
+#gvaModel.on{ color:var(--brand); }
+#gvaModelSlot{ max-height:62vh; overflow:auto; padding:0 14px; flex:none; }
+.gvm-card{ margin:4px 0 12px; padding:12px 13px; border:1px solid var(--line); border-radius:14px; background:var(--card, #fff); font-size:12px; line-height:1.5; color:var(--ink); }
+.gvm-head{ display:flex; justify-content:space-between; align-items:center; margin-bottom:4px; }
+.gvm-head b{ font-size:13px; }
+.gvm-x{ border:0; background:none; font-size:18px; line-height:1; cursor:pointer; color:var(--ink-soft); }
+.gvm-now, .gvm-what{ margin:4px 0 8px; }
+.gvm-specs{ width:100%; border-collapse:collapse; margin:4px 0 8px; font-size:11.5px; }
+.gvm-specs th{ text-align:left; font-weight:700; color:var(--ink-soft); padding:3px 4px; border-bottom:1px solid var(--line); }
+.gvm-specs td{ padding:4px; border-bottom:1px solid var(--line); vertical-align:top; }
+.gvm-specs td:first-child{ font-weight:700; }
+.gvm-ok{ color:var(--brand); font-style:normal; font-weight:800; }
+.gvm-no{ color:#ef4444; font-style:normal; font-weight:800; }
+.gvm-q{ color:var(--ink-soft); font-style:normal; }
+.gvm-verdict{ margin:6px 0 9px; padding:7px 9px; border-radius:9px; }
+.gvm-v-ok{ background:rgba(18,185,129,.10); }
+.gvm-v-slow{ background:rgba(245,166,35,.14); }
+.gvm-v-no{ background:rgba(239,68,68,.10); }
+.gvm-sub{ margin:6px 0 0; font-size:11px; color:var(--ink-soft); }
+.gvm-err{ color:#ef4444; }
+.gvm-bar{ height:6px; border-radius:4px; background:var(--line); overflow:hidden; margin-top:4px; }
+.gvm-bar i{ display:block; height:100%; background:var(--brand); transition:width .6s; }
+.gvm-fine{ margin:9px 0 0; font-size:10.5px; color:var(--ink-soft); }
+.gvm-card .gv-btn[disabled]{ opacity:.5; cursor:not-allowed; }
 .gv-ai-see .gv-needs-see{ display:inline-flex !important; }
 .gv-mic-search{ width:30px; height:30px; margin-left:4px; }
 .gv-chip-flash{ animation:gvChipFlash 2.4s ease; }
@@ -13499,6 +13663,14 @@ function gvStudioTabsNews() {
    number, and where to look. Inventing a feature list would be worse than
    a short card. */
 const GV_RELEASES = {
+  "1.6.6": {
+    headline: "Better answers from a larger AI model, if your computer can carry it.",
+    items: [
+      ["A larger assistant model, optional", "The chip button at the top of the assistant offers Qwen2.5 7B: better judgement on the questions that need one, at the cost of a 4.5 GB download, about 5 GB of memory and replies about twice as slow. It lists what it needs and checks this computer against each line before you download."],
+      ["Switch back any time", "The built-in model stays. If the larger one cannot start on this computer, the built-in one answers and the assistant says why."],
+      ["Downloads that survive a dropped connection", "Model downloads now resume where they stopped instead of starting again, and every file is still checked against its published SHA-256."]
+    ]
+  },
   "1.6.5": {
     headline: "Installs cleanly over an older copy, and the assistant knows your kit.",
     items: [
@@ -24901,7 +25073,12 @@ async function aSend(text, opts) {
      budget here gave up on answers that were on their way - measured: four
      of twenty evaluation questions ended in "I cannot reach the engine"
      while the engine was running and busy. */
-  const killer = setTimeout(() => { GVA.slow = true; ac.abort(); }, 30000);
+  /* Twice that when the reader switched to the larger model (1.6.6): it
+     writes about 2.4 times slower (8.4 s median on an integrated GPU, about
+     22 s for a paragraph), and an answer on its way is worth the wait. */
+  const deadlineMs = /7b/i.test(window.gvActiveLLM ? gvActiveLLM() : "") ? 60000 : 30000;
+  GVA.deadlineS = deadlineMs / 1000;
+  const killer = setTimeout(() => { GVA.slow = true; ac.abort(); }, deadlineMs);
   GVA.slow = false;
   try {
     const r = await fetch(gvEngineUrl(ASSIST_URL), {
@@ -24968,7 +25145,7 @@ async function aSend(text, opts) {
 
   if ((!j || j.error) && GVA.slow) {
     /* It is there, it is just busy: say that, not "start the server". */
-    aAdd("bot", aMd("The engine is running but did not finish that within 30 seconds " +
+    aAdd("bot", aMd("The engine is running but did not finish that within " + (GVA.deadlineS || 30) + " seconds " +
       "(usually the on-device model busy with another request). I have not guessed - " +
       "ask again in a moment."), "gva-err");
     GVA.busy = false;
@@ -25073,11 +25250,13 @@ async function aSend(text, opts) {
       '<div class="gva-llm" title="Written by the language model that runs ' +
       'on this machine, from the readings above. The figures are checked ' +
       'against those readings; the wording is the model’s own.">' +
-      "AI-written on this device by " + ((window.gvModelName && gvModelName("qwen2.5-1.5b-instruct-int4-ov")) || "the local model") + " via Intel OpenVINO · not a measured answer</div>");
+      "AI-written on this device by " + ((window.gvModelName && gvModelName(window.gvActiveLLM ? gvActiveLLM() : "")) || "the local model") + " via Intel OpenVINO · not a measured answer</div>");
   }
   if (j.source) {
     bubble.insertAdjacentHTML("beforeend",
-      '<div class="gva-src">' + esc(j.source) +
+      // In words, with the model named: the raw tag ("openvino-local")
+      // told a reader nothing about who wrote what.
+      '<div class="gva-src">' + esc(window.gvEngineSourceLabel ? gvEngineSourceLabel(j.source) : j.source) +
       (j.routed_by === "local-llm" ? " · question matched by the local model" : "") +
       "</div>");
   }
@@ -25113,6 +25292,12 @@ function aBuild() {
         /* The transcript is behind this button, not printed on open. The
            assistant still REMEMBERS every turn either way - this only
            decides whether the reader has to look at it. */
+        /* The assistant's model: built in, or the larger download. Shown
+           only when the engine offers the choice (1.6.6 and later). */
+        '<button id="gvaModel" aria-label="Assistant model" title="Assistant model: get better answers" hidden>' +
+          '<svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2.1" ' +
+          'stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/>' +
+          '<path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg></button>' +
         '<button id="gvaHistory" aria-label="Show earlier conversation" ' +
           'title="Show earlier conversation" hidden>' +
           '<svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" ' +
@@ -25123,6 +25308,9 @@ function aBuild() {
           'stroke-width="2.6"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' +
         "</div>" +
       "</header>" +
+      // The model card's own slot: the message list below is redrawn by the
+      // assistant, and a card placed inside it was wiped on open.
+      '<div id="gvaModelSlot"></div>' +
       '<div id="gvaBody" class="gva-body">' + aEmptyState() + "</div>" +
       '<div class="gva-foot">' +
         '<textarea id="gvaInput" rows="1" placeholder="Ask about this place, or tell me to build something…"></textarea>' +
@@ -25155,6 +25343,7 @@ function aBuild() {
     hist.hidden = true;
   };
   aHistoryButtonSync();
+  gvAssistButtonSync();
   document.getElementById("gvaSend").onclick = () =>
     aSend(document.getElementById("gvaInput").value);
 

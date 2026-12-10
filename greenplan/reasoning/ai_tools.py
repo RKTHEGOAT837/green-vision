@@ -60,6 +60,91 @@ MEDIA = {
 }
 
 
+# The assistant's optional larger model. Not in MEDIA: it is never part of
+# the "voice and photo" download, only fetched when the reader asks for it.
+ASSIST_LARGE = {"name": llm_assistant.LARGE_NAME, "repo": "OpenVINO/Qwen2.5-7B-Instruct-int4-ov",
+                "need": "openvino_model.xml", "job": "assist"}
+
+# What a computer needs to run it, measured on the reference PC (Core 5
+# 210H, 16 GB, integrated graphics, 2026-12-10): the 7B INT4 model peaked at
+# 4.9 GB of memory (graphics memory is system memory on such a PC), on top
+# of the app; with under 4 GB free it still ran, but Windows paged and the
+# first load took nearly three minutes. Disk: the 4.5 GB download plus 1 GB.
+ASSIST_NEEDS = {"ram_gb": 16, "free_ram_gb": 6, "disk_gb": 6,
+                "gpu": "Intel Core Ultra or Arc graphics, or a recent NVIDIA/AMD card",
+                "download_gb": 4.5}
+
+
+def _pc_specs() -> dict[str, Any]:
+    """This computer, as far as the assistant's choice needs to know it."""
+    out: dict[str, Any] = {"ram_gb": None, "free_ram_gb": None, "disk_free_gb": None, "gpus": []}
+    try:
+        import ctypes  # noqa: PLC0415
+
+        class _MS(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        ms = _MS(); ms.dwLength = ctypes.sizeof(_MS)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+            out["ram_gb"] = round(ms.ullTotalPhys / 1024 ** 3, 1)
+            out["free_ram_gb"] = round(ms.ullAvailPhys / 1024 ** 3, 1)
+    except Exception:
+        pass
+    try:
+        import shutil  # noqa: PLC0415
+        base = _DOWNLOAD_DIR
+        while not base.exists() and base.parent != base:
+            base = base.parent
+        out["disk_free_gb"] = round(shutil.disk_usage(base).free / 1024 ** 3, 1)
+    except Exception:
+        pass
+    out["gpus"] = _gpu_names()
+    return out
+
+
+_GPUS: list[str] | None = None
+
+
+def _gpu_names() -> list[str]:
+    global _GPUS
+    if _GPUS is None:
+        names: list[str] = []
+        try:
+            import openvino as ov  # noqa: PLC0415
+            core = ov.Core()
+            for dev in core.available_devices:
+                if dev.startswith("GPU"):
+                    try:
+                        names.append(str(core.get_property(dev, "FULL_DEVICE_NAME")))
+                    except Exception:
+                        names.append(dev)
+        except Exception:
+            pass
+        _GPUS = names
+    return _GPUS
+
+
+def _assist_verdict(pc: dict[str, Any]) -> tuple[str, list[str]]:
+    """'ok', 'slow' or 'no', and the reasons, in plain words."""
+    why: list[str] = []
+    verdict = "ok"
+    ram = pc.get("ram_gb")
+    if ram is not None and ram < ASSIST_NEEDS["ram_gb"] - 1:
+        verdict = "no"
+        why.append("this computer has %s GB of memory; the larger model needs %d GB" % (ram, ASSIST_NEEDS["ram_gb"]))
+    disk = pc.get("disk_free_gb")
+    if disk is not None and disk < ASSIST_NEEDS["disk_gb"] and not llm_assistant.large_ready():
+        verdict = "no"
+        why.append("only %s GB free on the drive; the download needs %d GB" % (disk, ASSIST_NEEDS["disk_gb"]))
+    if verdict == "ok" and not pc.get("gpus"):
+        verdict = "slow"
+        why.append("no graphics chip OpenVINO can use, so it would run on the processor alone and answers would be slow")
+    return verdict, why
+
+
 def _media_dir(key: str) -> Path:
     m = MEDIA[key]
     for base in _MEDIA_DIRS:
@@ -126,6 +211,14 @@ def status() -> dict[str, Any]:
                             "error": m["error"], "download": dict(_FETCH.get(name) or {})}
     out["runtime"] = "openvino"
     out["can_download"] = True
+    pc = _pc_specs()
+    verdict, why = _assist_verdict(pc)
+    busy = (_FETCH.get("assist") or {}).get("state") == "running"
+    out["assist"] = {"active": llm["size"], "choice": llm["choice"], "model": llm["model"],
+                     "large": {"name": ASSIST_LARGE["name"], "repo": ASSIST_LARGE["repo"],
+                               "present": llm["large_ready"] and not busy,
+                               "error": llm["large_error"], "download": dict(_FETCH.get("assist") or {})},
+                     "needs": ASSIST_NEEDS, "pc": pc, "verdict": verdict, "why": why}
     return out
 
 
@@ -176,11 +269,71 @@ _FETCH: dict[str, dict[str, Any]] = {}
 _FETCH_LOCK = threading.Lock()
 
 
+def _fetch_file(url: str, part: Path, size: int, st: dict[str, Any]) -> Any:
+    """Download one file into `part`, resuming and retrying.
+
+    A 4.5 GB file over a home connection WILL be interrupted - the first
+    test of the larger model lost its connection after 4 MB. So a dropped
+    connection resumes from the bytes already on disk (an HTTP Range
+    request), up to eight times with a growing pause, and a download the
+    reader restarts later carries on from the .part file instead of
+    starting again. The SHA-256 is computed over the whole file, the bytes
+    already on disk included."""
+    import hashlib  # noqa: PLC0415
+    import urllib.request  # noqa: PLC0415
+    h = hashlib.sha256()
+    have = 0
+    if part.is_file():
+        with open(part, "rb") as f:                        # re-hash what is already here
+            while True:
+                b = f.read(1 << 20)
+                if not b:
+                    break
+                h.update(b)
+                have += len(b)
+        if size and have > size:                           # not ours, or corrupt: start over
+            part.unlink(missing_ok=True)
+            h, have = hashlib.sha256(), 0
+    st["done"] += have
+    last: Exception | None = None
+    for attempt in range(8):
+        if size and have >= size:
+            return h
+        try:
+            req = urllib.request.Request(url, headers={"Range": "bytes=%d-" % have} if have else {})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                if have and getattr(r, "status", 200) != 206:   # the server ignored the range
+                    st["done"] -= have
+                    h, have = hashlib.sha256(), 0
+                    mode = "wb"
+                else:
+                    mode = "ab" if have else "wb"
+                with open(part, mode) as w:
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b:
+                            break
+                        w.write(b)
+                        h.update(b)
+                        have += len(b)
+                        st["done"] += len(b)
+            if not size or have >= size:
+                return h
+            last = OSError("the connection ended early")
+        except Exception as exc:                            # dropped: pause, then resume
+            last = exc
+        log.info("download of %s interrupted at %d bytes (%s); resuming", part.name, have, last)
+        st["retries"] = st.get("retries", 0) + 1
+        time.sleep(min(60, 3 * 2 ** attempt))
+    raise OSError("download kept failing after 8 tries (%s); press Download again to continue from %d MB"
+                  % (last, have // 1048576))
+
+
 def _fetch_one(key: str) -> None:
     import hashlib  # noqa: PLC0415
     import json  # noqa: PLC0415
     import urllib.request  # noqa: PLC0415
-    spec = MEDIA[key]
+    spec = ASSIST_LARGE if key == "assist" else MEDIA[key]
     st = _FETCH[key]
     dst = _DOWNLOAD_DIR / spec["name"]
     try:
@@ -192,6 +345,11 @@ def _fetch_one(key: str) -> None:
                  for f in meta.get("siblings", []) if not f["rfilename"].startswith(".")]
         st["total"] = sum(sz for _, sz, _ in files)
         st["done"] = 0
+        import shutil  # noqa: PLC0415
+        free = shutil.disk_usage(dst).free
+        if free < st["total"] + (1 << 30):
+            raise OSError("not enough free disk space: %.1f GB free, %.1f GB needed"
+                          % (free / 1024 ** 3, (st["total"] + (1 << 30)) / 1024 ** 3))
         for fn, size, sha in files:
             out = dst / fn
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -199,16 +357,8 @@ def _fetch_one(key: str) -> None:
                 st["done"] += size
                 continue
             url = "https://huggingface.co/%s/resolve/main/%s" % (spec["repo"], fn)
-            h = hashlib.sha256()
             part = out.with_name(out.name + ".part")
-            with urllib.request.urlopen(url, timeout=120) as r, open(part, "wb") as w:
-                while True:
-                    b = r.read(1 << 20)
-                    if not b:
-                        break
-                    w.write(b)
-                    h.update(b)
-                    st["done"] += len(b)
+            h = _fetch_file(url, part, size, st)
             if sha and h.hexdigest() != sha:
                 part.unlink(missing_ok=True)
                 raise ValueError("%s failed its SHA-256 check" % fn)
@@ -224,6 +374,20 @@ def _fetch_one(key: str) -> None:
 def fetch(body: dict[str, Any]) -> dict[str, Any]:
     """Start downloading the speech and/or vision model in the background."""
     want = str(body.get("job") or "all")
+    if want == "assist":
+        # {"job": "assist"} downloads the larger assistant model;
+        # {"job": "assist", "use": "large" | "small"} switches between them.
+        if body.get("use") in ("large", "small"):
+            res = llm_assistant.use(str(body["use"]))
+            res["status"] = status()
+            return res
+        with _FETCH_LOCK:
+            if llm_assistant.large_ready():
+                return {"ok": True, "started": [], "status": status()}
+            if (_FETCH.get("assist") or {}).get("state") != "running":
+                _FETCH["assist"] = {"state": "running", "done": 0, "total": 0, "error": None}
+                threading.Thread(target=_fetch_one, args=("assist",), name="gv-fetch-assist", daemon=True).start()
+        return {"ok": True, "started": ["assist"], "status": status()}
     keys = [k for k, v in MEDIA.items() if want in ("all", v["job"], k)]
     started = []
     with _FETCH_LOCK:
@@ -451,7 +615,7 @@ def write(body: dict[str, Any]) -> dict[str, Any]:
     if ex and lang == "en":
         # The example is there to show the shape, and a small model will
         # copy its names: "Ward 12 Park" turned up in a real description.
-        ex_names = set(re.findall(r"[A-Z][a-z]{3,}", ex[1] + " " + " ".join(ex[0])))
+        ex_names = set(re.findall(r"\b[A-Z][a-z]{3,}\b", ex[1] + " " + " ".join(ex[0])))
         leaked = [w for w in ex_names if w in text and w not in facts and w.lower() not in spec["shape"].lower()
                   and w not in ("This", "Then", "Start", "Begin", "Finally", "Line", "Supply", "Make", "Remove")]
         if leaked:

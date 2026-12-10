@@ -87,6 +87,25 @@ def run_ollama(model: str):
     return gen, time.time() - t0
 
 
+def free_ram_gb():
+    """Free system memory. An integrated GPU's memory is system memory, so
+    the drop in this number is what a model really takes on such a PC,
+    which the process's own working set does not show."""
+    try:
+        import ctypes
+
+        class MS(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("a", ctypes.c_ulonglong), ("b", ctypes.c_ulonglong), ("c", ctypes.c_ulonglong),
+                        ("d", ctypes.c_ulonglong), ("e", ctypes.c_ulonglong)]
+        m = MS(); m.dwLength = ctypes.sizeof(MS)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+        return m.ullAvailPhys / 1024 ** 3
+    except Exception:
+        return None
+
+
 def score(lang, facts, q, key, out):
     clean = L._dedupe(L._clean(out or ""))
     grounded = L.numbers_are_grounded(clean, facts, q)
@@ -103,18 +122,30 @@ def main():
     ov = Path(os.environ.get("GV_LLM_DIR") or ROOT / "desktop/engine/models/openvino/qwen2.5-1.5b-instruct-int4-ov")
     if not (ov / "openvino_model.xml").is_file():
         ov = Path(r"C:\Program Files\GreenVision\resources\engine\models\openvino\qwen2.5-1.5b-instruct-int4-ov")
-    if (ov / "openvino_model.xml").is_file():
-        for dev in [d for d in (os.environ.get("BENCH_OV_DEVICES") or "GPU").split(",") if d]:
-            runtimes.append(("openvino " + ov.name + " on " + dev, lambda dev=dev: run_openvino(ov, dev)))
-    try:
+    # BENCH_OV_DIRS: more OpenVINO model folders to compare (e.g. the
+    # downloaded 7B), separated by ";".
+    dirs = [ov] + [Path(x) for x in (os.environ.get("BENCH_OV_DIRS") or "").split(";") if x]
+    for d in dirs:
+        if not (d / "openvino_model.xml").is_file():
+            continue
+        for dev in [x for x in (os.environ.get("BENCH_OV_DEVICES") or "GPU").split(",") if x]:
+            runtimes.append(("openvino " + d.name + " on " + dev, lambda dev=dev, d=d: run_openvino(d, dev)))
+    if os.environ.get("BENCH_NO_OLLAMA"):
+        runtimes = [r for r in runtimes if not r[0].startswith("ollama")]
+    else:
+      try:
         tags = json.loads(urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3).read())
         for m in tags.get("models", []):
             runtimes.append(("ollama " + m["name"], lambda n=m["name"]: run_ollama(n)))
-    except Exception as exc:
+      except Exception as exc:
         print("ollama not reachable:", exc)
 
     report = []
     for name, make in runtimes:
+        import gc
+        gc.collect()
+        ram0 = free_ram_gb()
+        low = [ram0]
         try:
             gen, load = make()
         except Exception as exc:
@@ -129,6 +160,7 @@ def main():
                 out = ""
                 print("  failed:", exc)
             dt = time.time() - t0
+            low.append(free_ram_gb())
             clean, g, il, hit = score(lang, facts, q, key, out)
             rows.append({"lang": lang, "q": q, "s": round(dt, 2), "grounded": g, "in_language": il, "key_fact": hit, "answer": clean})
             print(f"{name:55s} {lang} {dt:6.2f}s grounded={g!s:5} lang={il!s:5} key={hit!s:5} | {clean[:110]}")
@@ -138,7 +170,9 @@ def main():
                 "grounded": sum(r["grounded"] for r in rows) / n,
                 "in_language": sum(r["in_language"] for r in rows) / n,
                 "key_fact": sum(r["key_fact"] for r in rows) / n,
-                "usable": sum(r["grounded"] and r["in_language"] and r["key_fact"] for r in rows) / n}
+                "usable": sum(r["grounded"] and r["in_language"] and r["key_fact"] for r in rows) / n,
+                "ram_used_gb": round(ram0 - min(x for x in low if x is not None), 1) if ram0 is not None else None,
+                "free_ram_before_gb": round(ram0, 1) if ram0 is not None else None}
         print("SUMMARY", json.dumps(summ))
         report.append({"summary": summ, "rows": rows})
         del gen
