@@ -1805,6 +1805,34 @@ def make_handler(registry: CityRegistry):
     return Handler
 
 
+def _exit_with_parent() -> None:
+    """Exit when the desktop app that started us is gone.
+
+    The app passes its PID in GV_PARENT_PID. When the app is force-closed it
+    never stops the engine, and on Windows an orphaned python.exe keeps files
+    in the install folder open, so the next installer cannot replace them
+    ("Failed to uninstall old application files: 2"). Waiting on the parent's
+    process handle costs nothing until it ends. Without the variable (engine
+    started by hand, tests) this does nothing.
+    """
+    pid = os.environ.get("GV_PARENT_PID", "")
+    if not pid.isdigit() or os.name != "nt":
+        return
+    import ctypes
+    SYNCHRONIZE, INFINITE = 0x00100000, 0xFFFFFFFF
+    k32 = ctypes.windll.kernel32
+    h = k32.OpenProcess(SYNCHRONIZE, False, int(pid))
+    if not h:
+        return  # parent already gone or not ours to watch; nothing safe to do
+
+    def watch() -> None:
+        k32.WaitForSingleObject(h, INFINITE)
+        logging.getLogger(__name__).info("desktop app %s has exited; engine stopping", pid)
+        os._exit(0)
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="GreenGrid local engine server")
     ap.add_argument("--config", default="config/city.yaml")
@@ -1812,6 +1840,7 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    _exit_with_parent()
 
     root = Path(__file__).resolve().parent.parent
     registry = CityRegistry(root / "config", args.config, Engine)

@@ -207,7 +207,13 @@ async function start(app, log = () => {}) {
        bundle is self-contained and must stay that way. */
     const env = Object.assign({}, process.env, {
       PYTHONNOUSERSITE: "1",
-      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONDONTWRITEBYTECODE: "1",
+      /* The engine exits by itself when this process is gone. A force-closed
+         app (Task Manager, Stop-Process, an installer's taskkill) never runs
+         stop(), and the orphaned python.exe then held the install folder:
+         the next installer failed with "Failed to uninstall old application
+         files: 2". */
+      GV_PARENT_PID: String(process.pid)
     });
     delete env.PYTHONPATH;
     delete env.PYTHONHOME;
