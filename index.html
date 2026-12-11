@@ -745,9 +745,9 @@ body.gv-tbtiny .searchwrap{min-width:64px;}
 </section>
 
 <section data-doc="terms">
-  <p class="gvt-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
+  <p class="gvtm-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
   <h2>Terms of Use</h2>
-  <p class="gvt-meta">Version <span data-terms-version></span></p>
+  <p class="gvtm-meta">Version <span data-terms-version></span></p>
 
   <h3>1. Who we are</h3>
   <p>Green Vision is an environmental planning app made and run by Rishabh Khara (&ldquo;we&rdquo;, &ldquo;us&rdquo;). You can reach us at <a href="mailto:greenvision.support@gmail.com">greenvision.support@gmail.com</a>. These terms apply to the Green Vision desktop app, the phone app (Android and iPhone), the web version, the website and the Green Vision field kit software.</p>
@@ -797,9 +797,9 @@ body.gv-tbtiny .searchwrap{min-width:64px;}
 </section>
 
 <section data-doc="privacy">
-  <p class="gvt-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
+  <p class="gvtm-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
   <h2>Privacy Notice</h2>
-  <p class="gvt-meta">Version <span data-terms-version></span></p>
+  <p class="gvtm-meta">Version <span data-terms-version></span></p>
 
   <h3>The short version</h3>
   <p>Green Vision works without an account, and its analysis and AI run on your own computer. If you create an account, we keep what is needed to sync your work and run the field kit. We do not sell your data, we show no adverts, and we use no advertising or analytics trackers.</p>
@@ -4895,63 +4895,63 @@ textarea.gva-in{ min-height:74px; resize:vertical; font-size:14px; }
   font-family:'Manrope',system-ui,sans-serif; color:var(--ink); }
 /* On a first run it waits for the opening mark to finish (1.25 s + .45 s)
    rather than cutting across it; it blocks clicks from the first moment. */
-#gvTerms.gvt-gate{ animation:gvtIn .35s ease 1.5s both; }
-#gvTerms.gvt-view{ animation:gvtIn .2s ease both; z-index:6300; }
-#gvTerms.gvt-out{ opacity:0; transition:opacity .2s ease; }
+#gvTerms.gvtm-gate{ animation:gvtIn .35s ease 1.5s both; }
+#gvTerms.gvtm-view{ animation:gvtIn .2s ease both; z-index:6300; }
+#gvTerms.gvtm-out{ opacity:0; transition:opacity .2s ease; }
 @keyframes gvtIn{ from{ opacity:0 } to{ opacity:1 } }
 @media (prefers-reduced-motion:reduce){ #gvTerms{ animation-duration:.01ms!important; } }
-.gvt-card{ width:min(680px,100%); max-height:calc(100vh - 40px); display:flex; flex-direction:column;
+.gvtm-card{ width:min(680px,100%); max-height:calc(100vh - 40px); display:flex; flex-direction:column;
   background:var(--card-solid); border:1px solid var(--line); border-radius:20px; padding:22px 24px 18px;
   box-shadow:0 30px 80px -24px rgba(0,0,0,.6); }
-.gvt-top{ display:flex; gap:14px; align-items:flex-start; position:relative; }
-.gvt-logo{ width:44px; height:44px; flex:none; }
-.gvt-top h2{ margin:0; font:800 21px/1.2 'Sora',sans-serif; letter-spacing:-.02em; }
-.gvt-lede{ margin:4px 0 0; font-size:14px; color:var(--ink-soft); padding-right:30px; }
-.gvt-x{ position:absolute; top:-4px; right:-6px; width:32px; height:32px; border-radius:10px; border:0;
+.gvtm-top{ display:flex; gap:14px; align-items:flex-start; position:relative; }
+.gvtm-logo{ width:44px; height:44px; flex:none; }
+.gvtm-top h2{ margin:0; font:800 21px/1.2 'Sora',sans-serif; letter-spacing:-.02em; }
+.gvtm-lede{ margin:4px 0 0; font-size:14px; color:var(--ink-soft); padding-right:30px; }
+.gvtm-x{ position:absolute; top:-4px; right:-6px; width:32px; height:32px; border-radius:10px; border:0;
   background:var(--bg2); color:var(--ink); display:grid; place-items:center; }
-.gvt-tabs{ display:flex; gap:4px; align-items:center; margin:16px 0 0; border-bottom:1px solid var(--line); }
-.gvt-tabs button{ border:0; background:transparent; color:var(--ink-soft); font:700 13px 'Manrope',sans-serif;
+.gvtm-tabs{ display:flex; gap:4px; align-items:center; margin:16px 0 0; border-bottom:1px solid var(--line); }
+.gvtm-tabs button{ border:0; background:transparent; color:var(--ink-soft); font:700 13px 'Manrope',sans-serif;
   padding:9px 12px; border-bottom:2px solid transparent; margin-bottom:-1px; }
-.gvt-tabs button[aria-selected="true"]{ color:var(--ink); border-bottom-color:var(--brand); }
-.gvt-tabs button:hover{ color:var(--ink); }
-.gvt-tabs button:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:6px; }
-.gvt-ver{ margin-left:auto; font:800 10px 'Manrope',sans-serif; letter-spacing:.08em; text-transform:uppercase;
+.gvtm-tabs button[aria-selected="true"]{ color:var(--ink); border-bottom-color:var(--brand); }
+.gvtm-tabs button:hover{ color:var(--ink); }
+.gvtm-tabs button:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:6px; }
+.gvtm-ver{ margin-left:auto; font:800 10px 'Manrope',sans-serif; letter-spacing:.08em; text-transform:uppercase;
   color:#9a5b00; background:rgba(245,166,35,.16); border:1px solid rgba(245,166,35,.45);
   padding:3px 8px; border-radius:999px; white-space:nowrap; }
-[data-theme="dark"] .gvt-ver{ color:#f5c46a; }
-.gvt-body{ flex:1 1 auto; min-height:120px; max-height:44vh; overflow:auto; margin:0 -6px; padding:12px 6px 6px;
+[data-theme="dark"] .gvtm-ver{ color:#f5c46a; }
+.gvtm-body{ flex:1 1 auto; min-height:120px; max-height:44vh; overflow:auto; margin:0 -6px; padding:12px 6px 6px;
   font-size:13.5px; line-height:1.6; }
-.gvt-body:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:8px; }
-.gvt-doc h2{ font:800 17px/1.3 'Sora',sans-serif; margin:6px 0 2px; }
-.gvt-doc h3{ font:800 13.5px/1.3 'Manrope',sans-serif; margin:16px 0 4px; }
-.gvt-doc p{ margin:0 0 8px; }
-.gvt-doc ul{ margin:0 0 8px; padding-left:20px; }
-.gvt-doc li{ margin:0 0 5px; }
-.gvt-doc a, .gvt-links a{ color:var(--brand-solid); font-weight:700; }
-[data-theme="dark"] .gvt-doc a, [data-theme="dark"] .gvt-links a{ color:#5fd6a8; }
-.gvt-doc-summary ul{ list-style:none; padding:0; }
-.gvt-doc-summary li{ position:relative; padding:8px 10px 8px 34px; margin:0 0 6px; border-radius:12px;
+.gvtm-body:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:8px; }
+.gvtm-doc h2{ font:800 17px/1.3 'Sora',sans-serif; margin:6px 0 2px; }
+.gvtm-doc h3{ font:800 13.5px/1.3 'Manrope',sans-serif; margin:16px 0 4px; }
+.gvtm-doc p{ margin:0 0 8px; }
+.gvtm-doc ul{ margin:0 0 8px; padding-left:20px; }
+.gvtm-doc li{ margin:0 0 5px; }
+.gvtm-doc a, .gvtm-links a{ color:var(--brand-solid); font-weight:700; }
+[data-theme="dark"] .gvtm-doc a, [data-theme="dark"] .gvtm-links a{ color:#5fd6a8; }
+.gvtm-doc-summary ul{ list-style:none; padding:0; }
+.gvtm-doc-summary li{ position:relative; padding:8px 10px 8px 34px; margin:0 0 6px; border-radius:12px;
   background:var(--bg2); border:1px solid var(--line); }
-.gvt-doc-summary li:before{ content:""; position:absolute; left:12px; top:14px; width:12px; height:7px;
+.gvtm-doc-summary li:before{ content:""; position:absolute; left:12px; top:14px; width:12px; height:7px;
   border-left:2.5px solid var(--brand); border-bottom:2.5px solid var(--brand); transform:rotate(-45deg); }
-.gvt-meta{ font-size:12px; color:var(--ink-soft); }
-.gvt-draft{ font-size:12px; font-weight:700; color:#8a5200; background:rgba(245,166,35,.13);
+.gvtm-meta{ font-size:12px; color:var(--ink-soft); }
+.gvtm-draft{ font-size:12px; font-weight:700; color:#8a5200; background:rgba(245,166,35,.13);
   border:1px solid rgba(245,166,35,.4); border-radius:10px; padding:8px 10px; }
-[data-theme="dark"] .gvt-draft{ color:#f5c46a; }
-.gvt-links{ margin:10px 0 0; font-size:12px; color:var(--ink-soft); }
-.gvt-check{ display:flex; gap:10px; align-items:flex-start; margin:14px 0 0; padding:11px 12px; border-radius:12px;
+[data-theme="dark"] .gvtm-draft{ color:#f5c46a; }
+.gvtm-links{ margin:10px 0 0; font-size:12px; color:var(--ink-soft); }
+.gvtm-check{ display:flex; gap:10px; align-items:flex-start; margin:14px 0 0; padding:11px 12px; border-radius:12px;
   background:var(--bg2); border:1px solid var(--line); font-size:13.5px; cursor:pointer; }
-.gvt-check input{ width:18px; height:18px; margin:1px 0 0; accent-color:var(--brand-solid); flex:none; cursor:pointer; }
-.gvt-acts{ display:flex; gap:10px; justify-content:flex-end; margin-top:14px; }
-.gvt-acts button{ font:700 14px 'Manrope',sans-serif; border-radius:12px; padding:11px 18px; border:0; }
-.gvt-ok{ background:var(--brand-solid); color:#fff; min-width:120px; }
-.gvt-ok:hover:not([disabled]){ filter:brightness(1.08); }
-.gvt-ok[disabled]{ opacity:.45; cursor:not-allowed; }
-.gvt-no{ background:transparent; color:var(--ink-soft); border:1px solid var(--line)!important; }
-.gvt-no:hover{ color:var(--ink); }
-.gvt-acts button:focus-visible{ outline:2px solid var(--brand); outline-offset:2px; }
-.gvt-fine{ margin:10px 0 0; font-size:11.5px; color:var(--ink-soft); text-align:right; }
-@media (max-height:640px){ .gvt-body{ max-height:34vh; } .gvt-card{ padding:16px 18px 14px; } }
+.gvtm-check input{ width:18px; height:18px; margin:1px 0 0; accent-color:var(--brand-solid); flex:none; cursor:pointer; }
+.gvtm-acts{ display:flex; gap:10px; justify-content:flex-end; margin-top:14px; }
+.gvtm-acts button{ font:700 14px 'Manrope',sans-serif; border-radius:12px; padding:11px 18px; border:0; }
+.gvtm-ok{ background:var(--brand-solid); color:#fff; min-width:120px; }
+.gvtm-ok:hover:not([disabled]){ filter:brightness(1.08); }
+.gvtm-ok[disabled]{ opacity:.45; cursor:not-allowed; }
+.gvtm-no{ background:transparent; color:var(--ink-soft); border:1px solid var(--line)!important; }
+.gvtm-no:hover{ color:var(--ink); }
+.gvtm-acts button:focus-visible{ outline:2px solid var(--brand); outline-offset:2px; }
+.gvtm-fine{ margin:10px 0 0; font-size:11.5px; color:var(--ink-soft); text-align:right; }
+@media (max-height:640px){ .gvtm-body{ max-height:34vh; } .gvtm-card{ padding:16px 18px 14px; } }
 
 /* The managed edition's sign-in gate. Same furniture as the revoked screen
    so the two read as one family, but this one is an invitation rather than
@@ -13917,48 +13917,48 @@ window.gvTerms = (function () {
     const updated = mode === "gate" && prev && prev.v && prev.v !== GV_TERMS_VERSION;
     el = document.createElement("div");
     el.id = "gvTerms";
-    el.className = mode === "gate" ? "gvt-gate" : "gvt-view";
+    el.className = mode === "gate" ? "gvtm-gate" : "gvtm-view";
     el.setAttribute("role", "dialog");
     el.setAttribute("aria-modal", "true");
     el.setAttribute("aria-labelledby", "gvtH");
     el.innerHTML =
-      '<div class="gvt-card">' +
-        '<div class="gvt-top">' +
-          '<svg class="gvt-logo" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="22" fill="url(#gvtG)"/>' +
+      '<div class="gvtm-card">' +
+        '<div class="gvtm-top">' +
+          '<svg class="gvtm-logo" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="22" fill="url(#gvtG)"/>' +
             '<path d="M24 9C17 11 13 17 13 24c0 7 7 12.5 11 16c4-3.5 11-9 11-16 0-7-4-13-11-15z" fill="#fff"/>' +
             '<path d="M24 15v18M24 20l-5-3M24 24l5-3M24 28l-5-3" stroke="#0e9f6e" stroke-width="2" stroke-linecap="round"/>' +
             '<defs><linearGradient id="gvtG" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#12b981"/><stop offset="1" stop-color="#2f7ef0"/></linearGradient></defs></svg>' +
           '<div><h2 id="gvtH">' + (mode === "view" ? "Terms and privacy" : updated ? "We have updated our terms" : "Welcome to Green Vision") + '</h2>' +
-          '<p class="gvt-lede">' + (mode === "view"
+          '<p class="gvtm-lede">' + (mode === "view"
               ? (prev && prev.at ? "You agreed to version " + esc(prev.v || "") + " on " + esc(when(prev.at)) + "." : "The terms that apply to Green Vision.")
               : updated ? "Please read what changed and agree to the new version to carry on."
               : "Before you start, please read and agree to our Terms of Use and Privacy Notice.") + '</p></div>' +
-          (mode === "view" ? '<button class="gvt-x" type="button" id="gvtClose" aria-label="Close">' +
+          (mode === "view" ? '<button class="gvtm-x" type="button" id="gvtClose" aria-label="Close">' +
             '<svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' : '') +
         '</div>' +
-        '<div class="gvt-tabs" role="tablist">' +
+        '<div class="gvtm-tabs" role="tablist">' +
           '<button role="tab" type="button" data-gvt="summary" aria-selected="true">In short</button>' +
           '<button role="tab" type="button" data-gvt="terms" aria-selected="false">Terms of Use</button>' +
           '<button role="tab" type="button" data-gvt="privacy" aria-selected="false">Privacy Notice</button>' +
-          '<span class="gvt-ver" title="Version ' + esc(GV_TERMS_VERSION) + '">Draft &middot; ' + esc(GV_TERMS_VERSION) + '</span>' +
+          '<span class="gvtm-ver" title="Version ' + esc(GV_TERMS_VERSION) + '">Draft &middot; ' + esc(GV_TERMS_VERSION) + '</span>' +
         '</div>' +
-        '<div class="gvt-body" id="gvtBody" role="tabpanel" tabindex="0"></div>' +
-        '<p class="gvt-links">Also on the web: <a href="' + GV_TERMS_URLS.terms + '" target="_blank" rel="noopener">Terms of Use</a> &middot; ' +
+        '<div class="gvtm-body" id="gvtBody" role="tabpanel" tabindex="0"></div>' +
+        '<p class="gvtm-links">Also on the web: <a href="' + GV_TERMS_URLS.terms + '" target="_blank" rel="noopener">Terms of Use</a> &middot; ' +
           '<a href="' + GV_TERMS_URLS.privacy + '" target="_blank" rel="noopener">Privacy Notice</a></p>' +
         (mode === "gate"
-          ? '<label class="gvt-check"><input type="checkbox" id="gvtTick"> <span>I have read and agree to the <b>Terms of Use</b> and the <b>Privacy Notice</b>.</span></label>' +
-            '<div class="gvt-acts">' +
-              '<button class="gvt-no" type="button" id="gvtDecline">Decline and close</button>' +
-              '<button class="gvt-ok" type="button" id="gvtAgree" disabled>I agree</button>' +
+          ? '<label class="gvtm-check"><input type="checkbox" id="gvtTick"> <span>I have read and agree to the <b>Terms of Use</b> and the <b>Privacy Notice</b>.</span></label>' +
+            '<div class="gvtm-acts">' +
+              '<button class="gvtm-no" type="button" id="gvtDecline">Decline and close</button>' +
+              '<button class="gvtm-ok" type="button" id="gvtAgree" disabled>I agree</button>' +
             '</div>' +
-            '<p class="gvt-fine" id="gvtFine">Green Vision cannot be used without agreeing. Decline closes the app; nothing is sent anywhere.</p>'
-          : '<div class="gvt-acts"><button class="gvt-ok" type="button" id="gvtDone">Close</button></div>') +
+            '<p class="gvtm-fine" id="gvtFine">Green Vision cannot be used without agreeing. Decline closes the app; nothing is sent anywhere.</p>'
+          : '<div class="gvtm-acts"><button class="gvtm-ok" type="button" id="gvtDone">Close</button></div>') +
       '</div>';
     document.body.appendChild(el);
 
     const body = el.querySelector("#gvtBody");
     const show = which => {
-      body.innerHTML = '<div class="gvt-doc gvt-doc-' + which + '">' + docHTML(which) + '</div>';
+      body.innerHTML = '<div class="gvtm-doc gvtm-doc-' + which + '">' + docHTML(which) + '</div>';
       body.scrollTop = 0;
       el.querySelectorAll("[data-gvt]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.gvt === which)));
     };
@@ -13971,7 +13971,7 @@ window.gvTerms = (function () {
       agree.addEventListener("click", () => {
         if (!tick.checked) return;
         gvFlagSet("terms.accepted", { v: GV_TERMS_VERSION, at: new Date().toISOString() });
-        el.classList.add("gvt-out");
+        el.classList.add("gvtm-out");
         setTimeout(() => { el.remove(); const w = waiters; waiters = []; w.forEach(f => { try { f(); } catch (e) {} }); }, 220);
       });
       el.querySelector("#gvtDecline").addEventListener("click", () => {
@@ -14016,7 +14016,7 @@ window.gvTerms = (function () {
     render("view");
   }
   return { gate, show, accepted, record, version: GV_TERMS_VERSION, urls: GV_TERMS_URLS,
-           pending: () => !!document.querySelector("#gvTerms.gvt-gate") };
+           pending: () => !!document.querySelector("#gvTerms.gvtm-gate") };
 })();
 
 /* A line for Your account: which version was agreed to and when, with the
