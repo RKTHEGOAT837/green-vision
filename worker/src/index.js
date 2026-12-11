@@ -37,6 +37,7 @@
 let ENV = {};
 // Push alerts for the phone app (mobile/): routes and the 5-minute cron.
 import { pushRoute, alertsTick } from "./push.js";
+import { assistantRoute } from "./assistant.js";
 let DB = null;
 let SENDER, SITE, DOWNLOAD, DOWNLOAD_FILE, DOWNLOAD_MANAGED;
 
@@ -2643,7 +2644,7 @@ async function handle(req) {
     const AUTHED = new Set(["/me", "/projects", "/projects/delete", "/library",
       "/library/delete", "/chats", "/chats/clear", "/history",
       "/field/devices", "/field/latest", "/field/activate", "/field/status",
-      "/field/push", "/field/push/remove", "/field/push/test", "/field/alerts"]);
+      "/field/push", "/field/push/remove", "/field/push/test", "/field/alerts", "/assistant/ask"]);
     if (!AUTHED.has(path)) return json(404, { error: "not found", path });
 
     const sess = bearer ? await getFresh("sess:" + bearer) : null;
@@ -2722,6 +2723,10 @@ async function handle(req) {
     if (method === "GET" && path === "/field/latest") {
       if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
       return await fieldLatest(email, url);
+    }
+    // The phone app's planning assistant (worker/src/assistant.js): kit owners only.
+    if (path === "/assistant/ask") {
+      return await assistantRoute({ DB, AI: ENV.AI, method, body, email, kitOk: !!(await fieldKitOf(email)), json, hitLimit });
     }
     // The phone app's push alerts (worker/src/push.js).
     if (path === "/field/push" || path.startsWith("/field/push/") || path === "/field/alerts") {

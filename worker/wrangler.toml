@@ -69,5 +69,10 @@ database_id   = "e54e8cc0-58a6-4da8-8c60-04d28b08c23c"
 
 # Push alerts for the phone app (src/push.js): every 5 minutes, check each
 # account that has a phone registered and send new alerts.
+# Workers AI, for the phone app's planning assistant (src/assistant.js). The
+# binding is the credential: no API key exists in the app or in a secret.
+[ai]
+binding = "AI"
+
 [triggers]
 crons = ["*/5 * * * *"]
