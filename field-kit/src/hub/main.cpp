@@ -526,6 +526,48 @@ static void startWifi() {
   startEspNow();
 }
 
+// ---------------------------------------------------------------- self-test
+// Run from the app's Setup: each part is shown working in turn so a loose
+// wire is obvious. It runs inside loop() a step at a time, so radio packets,
+// USB and Wi-Fi keep being served while it plays (about 4 s).
+static uint8_t testWhat = 0;      // bit 1 LED, 2 LCD, 4 buzzer
+static uint32_t testStart = 0; static int testStep = -1;
+static const uint32_t TEST_MS = 4200;
+static void startTest(const String& w) {
+  testWhat = w == "led" ? 1 : w == "lcd" ? 2 : w == "buzzer" ? 4 : w == "all" ? 7 : 0;
+  testStart = millis(); testStep = -1;
+}
+static bool runTest() {
+  if (!testWhat) return false;
+  uint32_t t = millis() - testStart;
+  if (t >= TEST_MS) {
+    testWhat = 0; testStep = -1; digitalWrite(PIN_BUZ, 0); rgb(0, 0, 0);
+    extern uint32_t lcdNext; lcdNext = 0;   // the normal screen comes straight back
+    return false;
+  }
+  int step = t / 600;                      // 0..6
+  if (testWhat & 4) digitalWrite(PIN_BUZ, (t < 150) || (t >= 300 && t < 450) || (t >= 600 && t < 900));
+  if (step == testStep) return true;
+  testStep = step;
+  if (testWhat & 1) {
+    static const bool C[7][3] = {{1,0,0},{0,1,0},{0,0,1},{1,1,1},{1,1,0},{0,1,1},{0,0,0}};
+    rgb(C[step][0], C[step][1], C[step][2]);
+  } else rgb(0, 0, 0);
+  if (testWhat & 2) {
+    char l1[17], l2[17];
+    if (step < 2) { snprintf(l1, sizeof l1, "LCD TEST  1/3"); snprintf(l2, sizeof l2, "every box lit:"); }
+    else if (step < 4) { memset(l1, 0xFF, 16); memset(l2, 0xFF, 16); l1[16] = l2[16] = 0; }   // all pixels on
+    else if (step < 6) { snprintf(l1, sizeof l1, "ABCDEFGHIJKLMNOP"); snprintf(l2, sizeof l2, "0123456789!?%%&*#"); }
+    else { snprintf(l1, sizeof l1, "LCD TEST  DONE"); snprintf(l2, sizeof l2, "all OK? see app"); }
+    lcd.setCursor(0, 0); lcd.print(l1); for (int i = strlen(l1); i < 16; i++) lcd.print(' ');
+    lcd.setCursor(0, 1); lcd.print(l2); for (int i = strlen(l2); i < 16; i++) lcd.print(' ');
+  } else if (step == 0) {
+    lcd.setCursor(0, 0); lcd.print("SELF-TEST       ");
+    lcd.setCursor(0, 1); lcd.print((testWhat & 1) ? (testWhat & 4 ? "light + buzzer  " : "status light    ") : "buzzer          ");
+  }
+  return true;
+}
+
 static void handleCommand(const String& line) {
   JsonDocument d;
   if (deserializeJson(d, line)) { ackApp("?", false, "not JSON"); return; }
@@ -790,48 +832,6 @@ static void webStart() {
   web.onNotFound([] { cors(); web.send(404, "application/json", "{\"error\":\"not found\"}"); });
   web.begin();
   webUp = true;
-}
-
-// ---------------------------------------------------------------- self-test
-// Run from the app's Setup: each part is shown working in turn so a loose
-// wire is obvious. It runs inside loop() a step at a time, so radio packets,
-// USB and Wi-Fi keep being served while it plays (about 4 s).
-static uint8_t testWhat = 0;      // bit 1 LED, 2 LCD, 4 buzzer
-static uint32_t testStart = 0; static int testStep = -1;
-static const uint32_t TEST_MS = 4200;
-static void startTest(const String& w) {
-  testWhat = w == "led" ? 1 : w == "lcd" ? 2 : w == "buzzer" ? 4 : w == "all" ? 7 : 0;
-  testStart = millis(); testStep = -1;
-}
-static bool runTest() {
-  if (!testWhat) return false;
-  uint32_t t = millis() - testStart;
-  if (t >= TEST_MS) {
-    testWhat = 0; testStep = -1; digitalWrite(PIN_BUZ, 0); rgb(0, 0, 0);
-    extern uint32_t lcdNext; lcdNext = 0;   // the normal screen comes straight back
-    return false;
-  }
-  int step = t / 600;                      // 0..6
-  if (testWhat & 4) digitalWrite(PIN_BUZ, (t < 150) || (t >= 300 && t < 450) || (t >= 600 && t < 900));
-  if (step == testStep) return true;
-  testStep = step;
-  if (testWhat & 1) {
-    static const bool C[7][3] = {{1,0,0},{0,1,0},{0,0,1},{1,1,1},{1,1,0},{0,1,1},{0,0,0}};
-    rgb(C[step][0], C[step][1], C[step][2]);
-  } else rgb(0, 0, 0);
-  if (testWhat & 2) {
-    char l1[17], l2[17];
-    if (step < 2) { snprintf(l1, sizeof l1, "LCD TEST  1/3"); snprintf(l2, sizeof l2, "every box lit:"); }
-    else if (step < 4) { memset(l1, 0xFF, 16); memset(l2, 0xFF, 16); l1[16] = l2[16] = 0; }   // all pixels on
-    else if (step < 6) { snprintf(l1, sizeof l1, "ABCDEFGHIJKLMNOP"); snprintf(l2, sizeof l2, "0123456789!?%%&*#"); }
-    else { snprintf(l1, sizeof l1, "LCD TEST  DONE"); snprintf(l2, sizeof l2, "all OK? see app"); }
-    lcd.setCursor(0, 0); lcd.print(l1); for (int i = strlen(l1); i < 16; i++) lcd.print(' ');
-    lcd.setCursor(0, 1); lcd.print(l2); for (int i = strlen(l2); i < 16; i++) lcd.print(' ');
-  } else if (step == 0) {
-    lcd.setCursor(0, 0); lcd.print("SELF-TEST       ");
-    lcd.setCursor(0, 1); lcd.print((testWhat & 1) ? (testWhat & 4 ? "light + buzzer  " : "status light    ") : "buzzer          ");
-  }
-  return true;
 }
 
 // ---------------------------------------------------------------- display
