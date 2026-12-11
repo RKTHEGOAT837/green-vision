@@ -107,3 +107,16 @@ test("tree stickers: the link round-trips and only 12-hex addresses pass", async
   assert.equal(parseSaplingId("https://evil.example/a1b2c3d4e5f6"), null);
   assert.equal(parseSaplingId(""), null);
 });
+
+import { cmpVersion, isBelow } from "../src/lib/version.ts";
+test("minimum version compare", () => {
+  assert.equal(cmpVersion("1.0.3", "1.0.3"), 0);
+  assert.equal(cmpVersion("1.0.10", "1.0.9"), 1);
+  assert.equal(cmpVersion("1.0", "1.0.1"), -1);
+  assert.equal(isBelow("1.0.3", "1.0.4"), true);
+  assert.equal(isBelow("1.0.3", "1.0.3"), false);
+  assert.equal(isBelow("1.0.4", "1.0.3"), false);
+  assert.equal(isBelow(null, "9.9.9"), false);
+  assert.equal(isBelow("1.0.3", ""), false);
+  assert.equal(isBelow("1.0.3", "latest"), false);
+});

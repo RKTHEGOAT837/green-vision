@@ -88,7 +88,7 @@ const head = `
 <link rel="apple-touch-icon" href="${BASE}/icons/icon-180.png">
 ${splashLinks.replace(/href="splash\//g, `href="${BASE}/splash/`)}<style>html,body{background:#f4f8f6;overscroll-behavior:none}@media (prefers-color-scheme:dark){html,body{background:#0a1411}}
 *{-webkit-tap-highlight-color:transparent}</style>
-<script>if("serviceWorker" in navigator){addEventListener("load",function(){navigator.serviceWorker.register("${BASE}/sw.js",{scope:"${BASE}/"}).catch(function(){})})}</script>
+<script>if("serviceWorker" in navigator){var gvHad=!!navigator.serviceWorker.controller,gvDone=false;navigator.serviceWorker.addEventListener("controllerchange",function(){if(gvHad&&!gvDone){gvDone=true;location.reload()}gvHad=true});addEventListener("load",function(){navigator.serviceWorker.register("${BASE}/sw.js",{scope:"${BASE}/",updateViaCache:"none"}).then(function(r){r.update();document.addEventListener("visibilitychange",function(){if(document.visibilityState==="visible")r.update()})}).catch(function(){})})}</script>
 `;
 const idxPath = path.join(OUT, "index.html");
 let html = fs.readFileSync(idxPath, "utf8");

@@ -6,6 +6,7 @@ import { AuthProvider } from "@/lib/auth";
 import { KitProvider } from "@/lib/kitdata";
 import { ThemeProvider } from "@/lib/theme";
 import { TermsGate } from "@/components/Legal";
+import { ForceUpdate } from "@/components/ForceUpdate";
 import { WebGate } from "@/components/WebGate";
 import { C } from "@/components/ui";
 
@@ -32,6 +33,7 @@ export default function Root() {
                   <Stack.Screen name="legal" options={{ title: "Terms" }} />
                 </Stack>
                 <TermsGate />
+                <ForceUpdate />
               </>
             )}
           </ThemeProvider>

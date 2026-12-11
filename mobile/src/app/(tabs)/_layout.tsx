@@ -5,12 +5,10 @@ import { useKit } from "@/lib/kitdata";
 import { alertsOf, modulesOf } from "@/lib/kit";
 import { C } from "@/components/ui";
 import { BellIcon, ChartIcon, KitIcon, MapIcon, UserIcon } from "@/components/icons";
-import { useUpdateCheck } from "@/lib/updates";
 
 export default function TabsLayout() {
   const { ready, user, demo } = useAuth();
   const kit = useKit();
-  useUpdateCheck();
   if (!ready) return null;
   if (!user && !demo) return <Redirect href="/sign-in" />;
   const n = kit.status.activated ? alertsOf(modulesOf(kit.readings, kit.hubs), kit.hubs, Date.now()).length : 0;
