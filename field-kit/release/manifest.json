@@ -1,11 +1,11 @@
 {
- "built": "2026-12-08",
+ "built": "2026-12-11",
  "core": "esp32 3.3.6",
  "modules": {
   "hub": {
    "label": "Hub (ESP32 DevKit V1)",
    "chip": "ESP32",
-   "version": "1.2.4",
+   "version": "1.2.5",
    "board": "esp32:esp32:esp32",
    "parts": [
     {
@@ -29,8 +29,8 @@
     {
      "file": "app.bin",
      "offset": 65536,
-     "size": 1222688,
-     "sha256": "954a44a1650b8afffc2a2d49ab675a68b073a38bb36d6d7261b38387836379eb"
+     "size": 1224688,
+     "sha256": "003f188fb34b3ae3a2779c9aa66649ece0e499618f59676799216526574d4a4b"
     }
    ]
   },
