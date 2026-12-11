@@ -256,3 +256,12 @@ until `EAS_PROJECT_ID` is set.
 - NFC is native code: it needs a new store/APK build, never an OTA update.
   iOS needs the "NFC Tag Reading" capability on the App ID; EAS turns it on
   from the entitlement when it manages credentials.
+
+## Over-the-air updates (from 1.0.3)
+
+- EAS project `c370414b-5ea3-461d-a5a5-e0ec50424db5`, owner `rk_thegoat123`. This PC is signed in with `eas login --device` (the owner approves in a browser; never type their password).
+- The sideloaded APK asks the `preview` channel (`GV_CHANNEL` overrides at build time). Runtime version = app version, so an update reaches only phones on that exact version.
+- Publish a JS/screen change: `npx eas-cli@latest update --channel preview --environment preview --platform android --message "..." --non-interactive`.
+- Check what a phone would get: `curl https://u.expo.dev/<projectId> -H "expo-platform: android" -H "expo-runtime-version: 1.0.3" -H "expo-channel-name: preview" -H "expo-protocol-version: 1" -H "accept: multipart/mixed"`.
+- Native changes (new modules, permissions, plugins) need a new APK with a new version.
+- `eas update` exports into `dist/` and wipes it: keep built APKs in `apk/` (git-ignored), not `dist/`.

@@ -47,3 +47,4 @@ play-service-account*.json
 credentials.json
 credentials/
 dist-web/
+apk/
