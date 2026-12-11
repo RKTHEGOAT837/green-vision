@@ -1,4 +1,4 @@
-/* Terms of Use or Privacy Policy, from Account. */
+/* Terms of Use or Privacy Notice, from Account. */
 import React from "react";
 import { ScrollView } from "react-native";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -10,7 +10,7 @@ export default function Legal() {
   const d = doc === "privacy" ? "privacy" : "terms";
   return (
     <ScrollView style={s.screen} contentContainerStyle={s.pad}>
-      <Stack.Screen options={{ title: d === "terms" ? "Terms of Use" : "Privacy Policy" }} />
+      <Stack.Screen options={{ title: d === "terms" ? "Terms of Use" : "Privacy Notice" }} />
       <LegalText doc={d} />
     </ScrollView>
   );

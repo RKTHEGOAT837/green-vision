@@ -38,7 +38,7 @@ export default function Account() {
         <H>Help and privacy</H>
         <P fine>The app reads your kit's readings from your Green Vision account and, on the same Wi-Fi, from the Hub itself. It stores your sign-in on this phone only, and sends your account a push token if you turn on alerts.</P>
         <Button kind="ghost" title="Terms of Use" onPress={() => router.push({ pathname: "/legal", params: { doc: "terms" } })} />
-        <Button kind="ghost" title="Privacy Policy" onPress={() => router.push({ pathname: "/legal", params: { doc: "privacy" } })} />
+        <Button kind="ghost" title="Privacy Notice" onPress={() => router.push({ pathname: "/legal", params: { doc: "privacy" } })} />
         <Button kind="ghost" title="Email support" onPress={() => Linking.openURL("mailto:" + SUPPORT + "?subject=" + encodeURIComponent("Green Vision app"))} />
         {user ? <Button kind="danger" title="Delete my account" onPress={() => Linking.openURL("mailto:" + SUPPORT + "?subject=" + encodeURIComponent("Delete my Green Vision account") + "&body=" + encodeURIComponent("Please delete the Green Vision account " + user.email + " and its data, including field kit readings."))} /> : null}
       </Card>
