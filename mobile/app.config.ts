@@ -14,15 +14,15 @@ import type { ExpoConfig } from "expo/config";
    secret) once the project exists on the owner's Expo account. Until then
    the app still builds and runs (local builds, the emulator); it just has
    no update server and no Expo push token, and says so in Account. */
-const EAS_PROJECT_ID = "";
-const EXPO_OWNER = "";          // the Expo account or organisation name
+const EAS_PROJECT_ID = "c370414b-5ea3-461d-a5a5-e0ec50424db5";
+const EXPO_OWNER = "rk_thegoat123";          // the Expo account or organisation name
 const projectId = process.env.EAS_PROJECT_ID || EAS_PROJECT_ID;
 
 const config: ExpoConfig = {
   name: "Green Vision",
   slug: "green-vision",
   owner: process.env.EXPO_OWNER || EXPO_OWNER || undefined,
-  version: "1.0.2",
+  version: "1.0.3",
   scheme: "greenvision",
   orientation: "portrait",
   icon: "./assets/icon.png",
@@ -30,7 +30,10 @@ const config: ExpoConfig = {
   backgroundColor: "#f4f8f6",
   runtimeVersion: { policy: "appVersion" },
   updates: projectId
-    ? { url: `https://u.expo.dev/${projectId}`, checkAutomatically: "ON_LOAD", fallbackToCacheTimeout: 0 }
+    ? { url: `https://u.expo.dev/${projectId}`, checkAutomatically: "ON_LOAD", fallbackToCacheTimeout: 0,
+        // The channel a locally built APK asks for (EAS builds set their own
+        // from eas.json). The sideloaded beta APK follows "preview".
+        requestHeaders: { "expo-channel-name": process.env.GV_CHANNEL || "preview" } }
     : { enabled: false },
   ios: {
     bundleIdentifier: "in.greenvision.field",
@@ -55,7 +58,7 @@ const config: ExpoConfig = {
       backgroundImage: "./assets/android-icon-background.png",
       monochromeImage: "./assets/android-icon-monochrome.png"
     },
-    versionCode: 3,             // local builds only; EAS keeps its own count
+    versionCode: 4,             // local builds only; EAS keeps its own count
     predictiveBackGestureEnabled: false,
     permissions: ["android.permission.POST_NOTIFICATIONS"],
     blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_FINE_LOCATION",
