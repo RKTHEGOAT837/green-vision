@@ -349,6 +349,23 @@ app.whenReady().then(async () => {
     check("signed out: no kit markers on the map", (await js(`GV.field.state.layer ? GV.field.state.layer.getLayers().length : 0`)) === 0);
     await signIn("tester@example.com", "tok-a"); await sleep(800);
     check("signing back in brings the first account's kit back", (await js(`GV.field.unlocked() && Object.keys(GV.field._db()).length`)) === 5);
+
+    // 12. Delete a device, delete the plan, reset the tab.
+    await js(`(() => { window.confirm = () => true; GV.ui.field(); })()`); await sleep(800);
+    const del = await js(`(async () => { const b = document.querySelector('#gvDockBody [data-f="deldev"]'); const dev = b.dataset.dev; await b.onclick(); await new Promise(r => setTimeout(r, 400)); return dev; })()`);
+    check("Delete removes that device", !(del in (await js(`GV.field._db()`))) && (await js(`Object.keys(GV.field._db()).length`)) === 4);
+    const re = await js(`(() => { const all = GV.field._db(); const dev = ${JSON.stringify(del)}; return GV.field.ingestLine(JSON.stringify({ t: "reading", dev, kind: all[dev] ? all[dev].kind : "node", seq: 9, ts: Date.now() - 3600000, v: { t_air_c: 30 } })); })()`);
+    check("an older reading for a deleted device does not bring it back", re === false && !(del in (await js(`GV.field._db()`))));
+    const fresh = await js(`GV.field.ingestLine(JSON.stringify({ t: "reading", dev: ${JSON.stringify(del)}, kind: "node", seq: 10, ts: Date.now() + 1000, v: { t_air_c: 30 } }))`);
+    check("a new reading after deleting shows the device again", fresh !== false && (del in (await js(`GV.field._db()`))));
+    await js(`(async () => { document.getElementById("gvfPlanHa").value = "2"; await document.querySelector('#gvDockBody [data-f="planha"]').onclick(); })()`); await sleep(600);
+    check("a plan can be made", await js(`!!document.querySelector('#gvDockBody [data-f="plandel"]')`));
+    await js(`document.querySelector('#gvDockBody [data-f="plandel"]').onclick()`); await sleep(600);
+    check("Delete this plan removes it", await js(`!document.querySelector('#gvDockBody [data-f="plandel"]') && !!document.querySelector('#gvDockBody [data-f="planha"]')`));
+    await js(`document.querySelector('#gvDockBody [data-f="resettab"]').onclick()`); await sleep(800);
+    check("Reset this tab leaves no devices or cards", (await js(`Object.keys(GV.field._db()).length + document.querySelectorAll("#gvDockBody .gvf-card").length`)) === 0);
+    check("after a reset, old readings arriving again stay out", (await js(`(() => { GV.field.ingestLine(JSON.stringify({ t: "reading", dev: "a1b2c3d4e5f6", kind: "node", seq: 11, ts: Date.now() - 60000, v: { t_air_c: 31 } })); return Object.keys(GV.field._db()).length; })()`)) === 0);
+    check("after a reset the kit is still activated", await js(`GV.field.unlocked()`));
   } catch (e) {
     check("test ran to the end", false, e.message);
   }

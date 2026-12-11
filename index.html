@@ -14886,6 +14886,22 @@ GV.field = (() => {
   const kitLoc = () => store.get(sk("loc"), null);
   const posMap = () => store.get(sk("pos"), {});
   const nameMap = () => store.get(sk("names"), {});
+  const cutMap = () => store.get(sk("cut"), {});
+  function removeDevice(dev) {
+    const all = db(); delete all[dev]; save();
+    const pm = posMap(); delete pm[dev]; store.set(sk("pos"), pm);
+    const nm = nameMap(); delete nm[dev]; store.set(sk("names"), nm);
+    const c = cutMap(); c[dev] = Date.now(); store.set(sk("cut"), c);
+    markSoon(); repaintSoon();
+  }
+  function resetTab() {
+    const all = db(); Object.keys(all).forEach(k => delete all[k]); save();
+    ["pos", "names", "plan", "loc", "hubwifi"].forEach(k => store.set(sk(k), k === "loc" || k === "plan" ? null : {}));
+    store.set(sk("cut"), { "*": Date.now() });
+    Object.assign(F, { show: null, addmod: null, setupOpen: false, cmp: null, lostWifi: null, sync: null });
+    note("Field kit tab reset. Your kit activation, your account and the Hub itself are unchanged; new readings appear as they arrive.");
+    markSoon(); repaintSoon();
+  }
 
   /* ---------- who may use the kit ----------
      Every kit feature needs a signed-in Green Vision account with a kit
@@ -15107,6 +15123,9 @@ GV.field = (() => {
     if (m.t !== "reading" || !m.dev || !KIND[m.kind] || !m.v || typeof m.v !== "object") return false;
     if (!unlocked()) return false;
     const all = db();
+    /* A device removed (or the whole tab reset) stays gone: readings measured
+       before that moment, arriving again from the account or a Hub catch-up,
+       are dropped. A device that keeps reporting comes back with new ones. */
     const e = all[m.dev] || (all[m.dev] = { kind: m.kind, rows: [] });
     e.kind = m.kind;
     if (src === "sim") e.sim = true;
@@ -15115,6 +15134,8 @@ GV.field = (() => {
     // can arrive live, again in a catch-up, and again from the account.
     const hid = m.id && m.log && m.hub ? m.hub + ":" + m.log + ":" + m.id : null;
     if (hid) seenBump(m.hub, m.log, +m.id);
+    { const cut = cutMap(), t0 = m.ts && m.ts > 1.6e12 ? +m.ts : Date.now();
+      if (t0 <= Math.max(cut[m.dev] || 0, cut["*"] || 0)) { if (!all[m.dev] || !all[m.dev].rows.length) delete all[m.dev]; return false; } }
     if (F.replay && src === "usb") F.replay.n++;
     if (hid && e.rows.some(r => r.hid === hid)) { if (F.replay && src === "usb") F.replay.n--; return false; }
     // The same reading arrives live over USB and again from the account.
@@ -15692,7 +15713,8 @@ GV.field = (() => {
       (e.kind !== "pen" ? `<div class="gv-src" style="margin-top:6px">${e.kind === "node" ? "Dust" : "Driest probe"}, last ${series.filter(x => x != null).length} reports:</div>` + spark(series) : "") +
       aiLine(e.kind, last.ai) + extra +
       `<div class="gv-briefbtns" style="margin-top:8px"><button class="gv-mini" data-f="place" data-dev="${esc(dev)}">Place at the selected point</button>` +
-      `<button class="gv-mini" data-f="rename" data-dev="${esc(dev)}">Rename</button></div></div>`;
+      `<button class="gv-mini" data-f="rename" data-dev="${esc(dev)}">Rename</button>` +
+      `<button class="gv-mini" data-f="deldev" data-dev="${esc(dev)}">Delete</button></div></div>`;
   }
   /* ---------- your kit for this land ----------
      How many modules a site needs grows with the land. These are PLANNING
@@ -15766,6 +15788,7 @@ GV.field = (() => {
     const short = p.counts.hub < need;
     const total = hn.mods + p.counts.hub;
     return head + sizeRow(p.ha) +
+      `<div class="gv-briefbtns"><button class="gv-mini" data-f="plandel">Delete this plan</button></div>` +
       `<p class="gv-src">Planned for ${nf(p.ha, 2)} ha: ${total} modules. Suggested for this size: ${sg.hub} Hub${sg.hub > 1 ? "s" : ""}, ${sg.node} Field Node${sg.node > 1 ? "s" : ""}, ${sg.tag_a + sg.tag_b} Sapling Tags (${sg.tag_a} A, ${sg.tag_b} B), 1 Penetrometer. <button class="gv-mini" data-f="plansuggest">Use the suggestion</button></p>` +
       rows +
       (short ? `<p class="gvf-msg bad">Not enough Hubs: ${hn.mods} modules need ${hn.bySlots} (each Hub looks after up to ${PLAN_RULE.hubMax}) and ${nf(p.ha, 2)} ha needs about ${hn.byLand} (one per ${PLAN_RULE.hubHa} ha). Add ${need - p.counts.hub} more.</p>` : "") +
@@ -16086,6 +16109,7 @@ GV.field = (() => {
         `<button class="gv-mini" data-f="flash">Flash firmware…</button>` +
         `<button class="gv-mini" data-f="phoneapp">Get the phone app</button>` +
         `<button class="gv-mini${F.setupOpen ? " gv-mini-ai" : ""}" data-f="setupopen">Setup &amp; test</button>` +
+        `<button class="gv-mini" data-f="resettab">Reset this tab</button>` +
       `</div>` +
       lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
@@ -16170,6 +16194,18 @@ GV.field = (() => {
         }
         if (f === "pickssid") { const i = document.getElementById("gvfSsid"); if (i) { i.value = el.dataset.ssid || ""; const pw = document.getElementById("gvfPass"); if (pw) pw.focus(); } return; }
         if (f === "register") return registerHub();
+        if (f === "deldev") {
+          if (!window.confirm("Delete " + devName(dev, db()[dev]) + " and its readings from this computer?\n\nIf the device is still running, it shows up again with its next reading. To stop that, switch it off or take it off the Hub.")) return;
+          removeDevice(dev); return note("Device deleted");
+        }
+        if (f === "plandel") {
+          if (!window.confirm("Delete your kit plan for this land?")) return;
+          store.set(sk("plan"), null); F.addmod = null; return repaintSoon();
+        }
+        if (f === "resettab") {
+          if (!window.confirm("Reset the Field kit tab?\n\nThis removes every device, all stored readings, the kit plan, the kit location, names and map positions from this computer. Your account, kit activation and the Hub's own settings are kept. This cannot be undone.")) return;
+          return resetTab();
+        }
         if (f === "setupopen") { F.setupOpen = !F.setupOpen; return repaintSoon(); }
         if (f === "hwtest") return sendSetup({ cmd: "test", what: el.dataset.what });
         if (f === "forget") return send({ cmd: "forget" });
