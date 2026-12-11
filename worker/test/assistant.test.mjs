@@ -6,7 +6,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import worker from "../src/index.js";
-import { ungrounded, cpcbAQI, LIMITS } from "../src/assistant.js";
+import { ungrounded, cpcbAQI, LIMITS, shortlist, geocode } from "../src/assistant.js";
 import { SPECIES } from "../src/assistant-data.js";
 
 const sql = new DatabaseSync(":memory:");
@@ -66,6 +66,12 @@ check("number check: figures from the facts pass", ungrounded("Neem costs about 
 check("number check: an invented figure is caught", ungrounded("Plant 667 trees.", "Neem 180 INR", "2 km median").join() === "667");
 check("number check: list markers and question figures are fine", ungrounded("1. For the 2 km median, Neem.", "Neem", "2 km median").length === 0);
 
+check("shortlist: a median gets only species whose row names medians", JSON.stringify(shortlist("Which trees for a 2 km road median?").names) === JSON.stringify(["Pongamia (Karanj)", "Amaltas", "Kachnar"]), shortlist("road median"));
+check("shortlist: no aggressive roots on a street", !shortlist("trees along the road").names.some(n => /Peepal|Banyan/.test(n)), shortlist("trees along the road"));
+check("shortlist: none for a question with no setting", shortlist("Is it too hot to plant now?") === null);
+{ const seen = []; const g = await geocode(async u => { seen.push(decodeURIComponent(String(u).split("name=")[1])); return new Response(JSON.stringify(seen.length < 2 ? {} : { results: [{ name: "Vastrapur", admin1: "Gujarat", latitude: 23.04, longitude: 72.53 }] })); }, "Vastrapur, Ahmedabad");
+  check("place search retries the parts of 'Vastrapur, Ahmedabad'", g && g.name === "Vastrapur, Gujarat" && seen[1] === "Vastrapur", { g, seen }); }
+
 // 1. Gate.
 let r = await call("/assistant/ask", { method: "POST", body: JSON.stringify({ question: "Which trees?" }) });
 check("needs sign-in", r.status === 401, r);
@@ -101,6 +107,7 @@ check("labels sources Measured / Modelled / Assumed", ["Measured", "Modelled", "
 check("says the wording is AI-written", /AI-written by Llama/.test(r.j.ai_note || ""), r.j.ai_note);
 check("geocoded the place", r.j.place && /Ahmedabad/.test(r.j.place.name), r.j.place);
 const sys = prompts.at(-1).input.messages[0].content;
+check("the median question carries the rules' shortlist", /SHORTLIST for a road median .*: Pongamia \(Karanj\), Amaltas, Kachnar/.test(prompts.at(-1).input.messages[0].content));
 check("facts carry weather, CPCB air, the kit and species", /Weather now/.test(sys) && /CPCB National AQI \d+ \(Moderate\)/.test(sys) && /Sapling Tag A1B2 .*calibrated.*probe 1 17%/.test(sys) && /Neem \(Azadirachta indica\)/.test(sys), sys.slice(0, 900));
 check("uses the named model", prompts.at(-1).model === "@cf/meta/llama-3.3-70b-instruct-fp8-fast", prompts.at(-1).model);
 

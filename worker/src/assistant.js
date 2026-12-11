@@ -101,12 +101,18 @@ async function getJSON(fetchFn, url) {
   } catch { return null; } finally { clearTimeout(t); }
 }
 
+/* Open-Meteo's place search takes one name, not "Vastrapur, Ahmedabad":
+   try the whole text, then each comma-separated part, most specific first. */
 export async function geocode(fetchFn, name) {
   const q = String(name || "").trim().slice(0, 80);
   if (!q) return null;
-  const j = await getJSON(fetchFn, "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&countryCode=IN&name=" + encodeURIComponent(q));
-  const g = j && j.results && j.results[0];
-  return g ? { name: [g.name, g.admin1].filter(Boolean).join(", "), lat: g.latitude, lon: g.longitude } : null;
+  const tries = [q, ...q.split(",").map(x => x.trim()).filter(Boolean)].filter((x, i, a) => a.indexOf(x) === i);
+  for (const t of tries.slice(0, 4)) {
+    const j = await getJSON(fetchFn, "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&countryCode=IN&name=" + encodeURIComponent(t));
+    const g = j && j.results && j.results[0];
+    if (g) return { name: [g.name, g.admin1].filter(Boolean).join(", "), lat: g.latitude, lon: g.longitude };
+  }
+  return null;
 }
 
 /** Open-Meteo weather, soil and air for a point: { lines, sources }. */
@@ -180,6 +186,32 @@ export async function kitFacts(DB, email, now) {
   return { lines, where, sources: lines.length ? [{ kind: "Measured", name: "Your Green Vision field kit (" + lines.length + " module" + (lines.length === 1 ? "" : "s") + ", newest reading per module, last 48 hours)" }] : [] };
 }
 
+/* The species shortlist is chosen HERE, by rules, not by the model (the
+   desktop's rule: the matcher picks, the model only explains). The setting
+   comes from the question's words; a species qualifies when its table
+   `context` names that setting, and anything whose row warns about
+   aggressive roots is dropped for streets, medians and pavements. Ranked:
+   high pollution tolerance, then low water need, then native. */
+const SETTINGS = [
+  { name: "road median", ask: /\bmedian|divider|central verge/i, ctx: /median/i, street: true },
+  { name: "narrow verge or pavement", ask: /\bnarrow|pavement|footpath|sidewalk|verge/i, ctx: /narrow|compact|verge/i, street: true },
+  { name: "avenue or roadside", ask: /\bavenue|road ?side|street|road\b|highway/i, ctx: /avenue|street/i, street: true },
+  { name: "park", ask: /\bpark|garden|open ground/i, ctx: /park|open ground/i },
+  { name: "school, hospital or office campus", ask: /\bcampus|school|college|hospital|office|institution/i, ctx: /campus|institution/i },
+  { name: "lake or river edge", ask: /\blake|river|pond|water ?front|bank/i, ctx: /lake|river/i },
+  { name: "boundary screen", ask: /\bboundary|screen|wall|fence/i, ctx: /boundary|screen/i, street: true }
+];
+const RANK = { high: 0, medium: 1, low: 2 };        // pollution tolerance: high first
+const WATER = { low: 0, medium: 1, high: 2 };       // water need: low first
+export function shortlist(question) {
+  const set = SETTINGS.find(s => s.ask.test(question));
+  if (!set) return null;
+  const rows = SPECIES.filter(s => set.ctx.test(s.context) && !(set.street && /aggressive/i.test(s.context)))
+    .sort((a, b) => (RANK[a.pollution_tolerance] - RANK[b.pollution_tolerance]) || (WATER[a.water_need] - WATER[b.water_need]) ||
+      ((a.native_status === "native" ? 0 : 1) - (b.native_status === "native" ? 0 : 1)));
+  return rows.length ? { setting: set.name, names: rows.slice(0, 6).map(s => s.common) } : null;
+}
+
 function speciesLines() {
   return SPECIES.map(s => s.common + " (" + s.botanical + "): " + s.native_status + "; canopy " + s.canopy + "; pollution tolerance " + s.pollution_tolerance +
     "; water need " + s.water_need + "; suits " + s.context + "; soil pH " + s.soil_ph + ", texture " + s.soil_texture.replace(/\|/g, " or ") +
@@ -192,8 +224,8 @@ const SYSTEM = (language, facts) =>
   "Answer the planner's question using the FACTS below.\n" +
   "RULES, all of them absolute:\n" +
   "1. Use ONLY figures that appear in FACTS or in the question. Never state any other number: no counts, totals, spacings, percentages, dates or costs you worked out or remember. " +
-  "If a total would help, say which figures from FACTS to multiply and that the desktop app's design tools work it out.\n" +
-  "2. Recommend trees ONLY from the SPECIES list, by the name written there, and give the reason from its row (water need, pollution tolerance, where it suits, canopy).\n" +
+  "Do no arithmetic. If a count, spacing or total would help, say that the Green Vision desktop app's design tools work it out.\n" +
+  "2. When FACTS has a SHORTLIST, recommend ONLY the species on it, best first. Otherwise recommend only from the SPECIES list. Use the name as written, and give the reason from its row (water need, pollution tolerance, canopy); quote where it suits exactly as its row says, never claim a setting its row does not name.\n" +
   "3. Never judge the air yourself. Quote the CPCB band in FACTS and add nothing to it.\n" +
   "4. Model figures (weather, soil, air) are estimates for the area, not measurements on the site. Say so when you use them. Field-kit readings are measurements; say which module and whether it is calibrated.\n" +
   "5. If FACTS cannot answer the question, say so in one sentence and say what the planner could measure or open in the Green Vision desktop app instead.\n" +
@@ -231,12 +263,14 @@ export async function assistantRoute({ DB, AI, method, body, email, kitOk, json,
 
   const pf = place ? await placeFacts(fetchFn, place.lat, place.lon) : { lines: [], sources: [] };
   const today = new Date(now).toISOString().slice(0, 10);
+  const pick = shortlist(question);
   const facts = [
     "Today: " + today,
     place ? "Place: " + place.name + " (" + place.lat.toFixed(3) + ", " + place.lon.toFixed(3) + ")" : "Place: not given",
     ...pf.lines,
     ...kit.lines,
     "Planning cost assumption: Green Vision's default all-in cost per tree (sapling, pit, guard and establishment) is 250 INR; it is an assumption, not a tender rate",
+    ...(pick ? ["SHORTLIST for a " + pick.setting + " (chosen by Green Vision's rules from the table, not by the AI; best first): " + pick.names.join(", ")] : []),
     "SPECIES (Green Vision's species table; indicative, to be confirmed with the local Forest Department nursery):",
     ...speciesLines()
   ].join("\n");
