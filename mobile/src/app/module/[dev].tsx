@@ -4,7 +4,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useKit } from "@/lib/kitdata";
 import { ALERT, ago, fmt, metricsFor, moduleName, modulesOf, seriesOf, trustOf } from "@/lib/kit";
 import { Badge, Button, C, Card, H, P, SimBanner, s } from "@/components/ui";
-import { cancelNfc, nfcState, openNfcSettings, writeSticker } from "@/lib/nfc";
+import { NFC_WEB_MSG, cancelNfc, nfcState, openNfcSettings, writeSticker } from "@/lib/nfc";
 import { Chart } from "@/components/Chart";
 import { Value } from "@/components/Value";
 
@@ -64,6 +64,7 @@ function StickerCard({ dev }: { dev: string }) {
   const write = async () => {
     setMsg(null);
     const st = await nfcState();
+    if (st === "web") return setMsg({ ok: false, text: NFC_WEB_MSG });
     if (st === "none") return setMsg({ ok: false, text: "This phone has no NFC." });
     if (st === "off") { setMsg({ ok: false, text: "NFC is off. Turn it on, then try again." }); openNfcSettings(); return; }
     setBusy(true);

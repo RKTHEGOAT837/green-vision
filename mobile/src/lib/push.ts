@@ -20,7 +20,7 @@ export const projectId = (): string =>
 
 export type PushState =
   | { ok: true; token: string }
-  | { ok: false; reason: "denied" | "no-project" | "emulator" | "error" | "server"; msg: string };
+  | { ok: false; reason: "denied" | "no-project" | "emulator" | "error" | "server" | "web"; msg: string };
 
 export async function ensureChannel() {
   if (Platform.OS === "android") {
@@ -62,4 +62,12 @@ export async function testPush(session: string) {
   if (r.status === 200) return (r.j && r.j.sent) ? "A test alert is on its way to " + r.j.sent + " phone" + (r.j.sent > 1 ? "s" : "") + "." : "No phone is registered for alerts yet.";
   if (r.status === 429) return "Wait a few minutes before sending another test.";
   return "The test could not be sent (HTTP " + r.status + ").";
+}
+
+/** On sign-out: take this phone's token off the account. */
+export async function unregisterThisPhone(session: string) {
+  try {
+    const pid = projectId();
+    if (pid) await unregisterPush(session, (await Notifications.getExpoPushTokenAsync({ projectId: pid })).data);
+  } catch {}
 }

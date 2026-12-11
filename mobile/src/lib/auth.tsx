@@ -13,7 +13,8 @@
    without it any page could fire a greenvision:// link and sign the reader
    into someone else's account. */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import * as SecureStore from "expo-secure-store";
+import { secureDel, secureGet, secureSet } from "./secure";
+import { normKitCode } from "./kit";
 import * as Crypto from "expo-crypto";
 import { api, setUnauthorizedHandler } from "./api";
 import { parseLink } from "./link";
@@ -26,9 +27,9 @@ const K_USER = "gv.user", K_PEND = "gv.pending";
 const PENDING_MS = 30 * 60_000;   // links last 15 minutes; keep the state a little longer
 
 async function readJson<T>(k: string, d: T): Promise<T> {
-  try { const s = await SecureStore.getItemAsync(k); return s ? (JSON.parse(s) as T) : d; } catch { return d; }
+  try { const s = await secureGet(k); return s ? (JSON.parse(s) as T) : d; } catch { return d; }
 }
-const writeJson = (k: string, v: any) => SecureStore.setItemAsync(k, JSON.stringify(v));
+const writeJson = (k: string, v: any) => secureSet(k, JSON.stringify(v));
 
 function b64url(bytes: Uint8Array) {
   const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -47,7 +48,12 @@ interface AuthCtx {
   lastEmail: string;
   revoked: string | null;
   request: (email: string) => Promise<{ ok: boolean; msg: string }>;
-  complete: (link: string) => Promise<{ ok: boolean; msg: string }>;
+  complete: (link: string) => Promise<{ ok: boolean; msg: string; needKit?: boolean }>;
+  /** Signed in by email but no kit on the account yet: the app only lets
+      an account in once a field kit is linked to it. */
+  held: string | null;
+  linkKit: (code: string) => Promise<{ ok: boolean; msg: string }>;
+  dropHeld: () => void;
   signOut: () => Promise<void>;
   setDemo: (on: boolean) => void;
 }
@@ -60,6 +66,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [demo, setDemo] = useState(false);
   const [lastEmail, setLastEmail] = useState("");
   const [revoked, setRevoked] = useState<string | null>(null);
+  const [held, setHeld] = useState<User | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -71,7 +78,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    await SecureStore.deleteItemAsync(K_USER);
+    await secureDel(K_USER);
     await writeJson(K_PEND, []);
     setUser(null);
   }, []);
@@ -113,11 +120,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const r = await api("/auth/exchange", { method: "POST", body: { token, state: p.state } });
       if (r.status === 200 && r.j && r.j.session) {
         const u: User = { email: r.j.email, session: r.j.session, since: Date.now(), profile: r.j.profile || {} };
-        await writeJson(K_USER, u);
         await writeJson(K_PEND, []);
-        setRevoked(null);
-        setDemo(false);
-        setUser(u);
+        // Only accounts with a field kit get in (the app is for kit owners).
+        const st = await api("/field/status", { session: u.session });
+        if (st.status !== 200 || !st.j) {
+          return { ok: false, msg: st.status === 0 ? "Could not reach Green Vision to check your kit. Try again with internet." : "Could not check your kit (HTTP " + st.status + "). Ask for a new link and try again." };
+        }
+        if (!st.j.activated) {
+          setHeld(u);
+          return { ok: false, needKit: true, msg: "No Green Vision field kit is linked to " + u.email + " yet. Enter the kit code from the card in the kit's box to link it, or sign in with the account your kit is linked to." };
+        }
+        await admit(u);
         return { ok: true, msg: "Signed in as " + u.email };
       }
       if (r.status === 403) return { ok: false, msg: (r.j && (r.j.message || r.j.error)) || "This account's access has been withdrawn." };
@@ -130,7 +143,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { ok: false, msg: "That link was asked for from another device or app. Ask for a new link on this phone." };
   }, []);
 
-  const value = useMemo(() => ({ ready, user, demo, lastEmail, revoked, request, complete, signOut, setDemo }),
-    [ready, user, demo, lastEmail, revoked, request, complete, signOut]);
+  async function admit(u: User) {
+    await writeJson(K_USER, u);
+    setHeld(null);
+    setRevoked(null);
+    setDemo(false);
+    setUser(u);
+  }
+
+  const linkKit = useCallback(async (code: string) => {
+    if (!held) return { ok: false, msg: "Sign in again first." };
+    const n = normKitCode(code);
+    if (!n) return { ok: false, msg: "A kit code is GV- followed by 16 letters and numbers, as printed on the card in the kit's box." };
+    const r = await api("/field/activate", { method: "POST", body: { code: n }, session: held.session });
+    if (r.status === 200 && r.j && r.j.activated) { await admit(held); return { ok: true, msg: "Kit linked. Welcome!" }; }
+    if (r.status === 404) return { ok: false, msg: "That code is not valid. Check it against the card: the letters I, L and O and the digits 0 and 1 are never used." };
+    if (r.status === 409) return { ok: false, msg: "That code already belongs to another Green Vision account. Sign in with that account instead." };
+    if (r.status === 0) return { ok: false, msg: "Could not reach Green Vision. Linking the kit needs the internet." };
+    return { ok: false, msg: (r.j && r.j.error) || "Linking failed (HTTP " + r.status + "). Try again in a minute." };
+  }, [held]);
+  const dropHeld = useCallback(() => setHeld(null), []);
+
+  const value = useMemo(() => ({ ready, user, demo, lastEmail, revoked, request, complete, signOut, setDemo, held: held ? held.email : null, linkKit, dropHeld }),
+    [ready, user, demo, lastEmail, revoked, request, complete, signOut, held, linkKit, dropHeld]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

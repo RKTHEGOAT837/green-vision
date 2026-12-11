@@ -3,6 +3,7 @@
    The owner should have these reviewed before the store release. */
 export const TERMS_VERSION = "2026-12-10";
 export const SUPPORT_EMAIL = "greenvision.support@gmail.com";
+export const TERMS_URL = "https://rkthegoat837.github.io/green-vision-releases/terms.html";
 
 export interface Section { h: string; p: string[] }
 

@@ -22,7 +22,7 @@ const config: ExpoConfig = {
   name: "Green Vision",
   slug: "green-vision",
   owner: process.env.EXPO_OWNER || EXPO_OWNER || undefined,
-  version: "1.0.1",
+  version: "1.0.2",
   scheme: "greenvision",
   orientation: "portrait",
   icon: "./assets/icon.png",
@@ -55,7 +55,7 @@ const config: ExpoConfig = {
       backgroundImage: "./assets/android-icon-background.png",
       monochromeImage: "./assets/android-icon-monochrome.png"
     },
-    versionCode: 2,             // local builds only; EAS keeps its own count
+    versionCode: 3,             // local builds only; EAS keeps its own count
     predictiveBackGestureEnabled: false,
     permissions: ["android.permission.POST_NOTIFICATIONS"],
     blockedPermissions: ["android.permission.RECORD_AUDIO", "android.permission.ACCESS_FINE_LOCATION",
@@ -64,7 +64,10 @@ const config: ExpoConfig = {
     // committed); EAS gets it as a file environment variable. See RELEASING.md.
     googleServicesFile: process.env.GOOGLE_SERVICES_JSON || undefined
   },
-  web: { favicon: "./assets/favicon.png" },
+  // The iPhone Home Screen web app (scripts/build-web.mjs): one page, served
+  // from GV_WEB_BASE (e.g. /green-vision-releases/ios) on GitHub Pages.
+  web: { favicon: "./assets/favicon.png", output: "single", bundler: "metro", name: "Green Vision", shortName: "Green Vision",
+    themeColor: "#0e9f6e", backgroundColor: "#f4f8f6" },
   plugins: [
     "expo-router",
     "expo-secure-store",
@@ -77,7 +80,7 @@ const config: ExpoConfig = {
     // Plain http to the Hub's private address on the local Wi-Fi (Android).
     ["expo-build-properties", { android: { usesCleartextTraffic: true } }]
   ],
-  experiments: { typedRoutes: false },
+  experiments: { typedRoutes: false, ...(process.env.GV_WEB_BASE ? { baseUrl: process.env.GV_WEB_BASE } : {}) },
   extra: {
     apiBase: process.env.GV_API_BASE || "https://green-vision-api.greenvision-rk.workers.dev",
     ...(projectId ? { eas: { projectId } } : {})

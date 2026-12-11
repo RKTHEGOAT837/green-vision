@@ -7,7 +7,8 @@ import { useAuth } from "@/lib/auth";
 import { Brand, Button, C, Card, Field, H, P, s } from "@/components/ui";
 
 export default function SignIn() {
-  const { request, complete, lastEmail, setDemo, revoked } = useAuth();
+  const { request, complete, lastEmail, setDemo, revoked, held, linkKit, dropHeld } = useAuth();
+  const [code, setCode] = useState("");
   const [email, setEmail] = useState(lastEmail);
   const [sent, setSent] = useState(false);
   const [msg, setMsg] = useState("");
@@ -22,6 +23,12 @@ export default function SignIn() {
   const finish = async (text: string) => {
     setBusy(true);
     const r = await complete(text);
+    setBusy(false);
+    if (r.ok) router.replace("/"); else setMsg(r.msg);
+  };
+  const linkIt = async () => {
+    setBusy(true);
+    const r = await linkKit(code);
     setBusy(false);
     if (r.ok) router.replace("/"); else setMsg(r.msg);
   };
@@ -40,10 +47,21 @@ export default function SignIn() {
             <Button title={sent ? "Send another link" : "Email me a sign-in link"} onPress={ask} busy={busy && !sent} />
             {msg ? <P style={{ marginTop: 10, color: revoked ? C.red : C.ink }}>{msg}</P> : null}
           </Card>
-          {sent ? (
+          {held ? (
+            <Card emphasis>
+              <H>Link your field kit</H>
+              <P fine>{held} is signed in, but no field kit is linked to it yet, and the app is for kit owners. Enter the code from the card in your kit's box (GV-XXXX-XXXX-XXXX-XXXX) to link it to this account.</P>
+              <Field value={code} onChangeText={setCode} placeholder="GV-XXXX-XXXX-XXXX-XXXX" autoCapitalize="characters" autoCorrect={false} />
+              <Button title="Link kit and continue" onPress={linkIt} busy={busy} disabled={!code} />
+              <Button kind="ghost" title="Use a different email" onPress={() => { dropHeld(); setSent(false); setMsg(""); setCode(""); }} />
+            </Card>
+          ) : null}
+          {sent && !held ? (
             <Card>
               <H>Open the link</H>
-              <P fine>Open the email on this phone and tap the link: it comes straight back here. If you opened it on a computer instead, copy the link from the email and paste it below.</P>
+              <P fine>{Platform.OS === "web"
+                ? "In the email, press and hold the sign-in link and choose Copy. Then come back here and tap Paste. (Tapping the link opens Safari, which is separate from this Home Screen app.)"
+                : "Open the email on this phone and tap the link: it comes straight back here. If you opened it on a computer instead, copy the link from the email and paste it below."}</P>
               <Field value={link} onChangeText={setLink} placeholder="Paste the link from the email" autoCapitalize="none" autoCorrect={false} />
               <View style={[s.row, { marginTop: 2 }]}>
                 <View style={{ flex: 1 }}><Button kind="ghost" title="Paste" onPress={paste} /></View>

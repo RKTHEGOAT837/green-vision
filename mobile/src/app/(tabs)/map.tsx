@@ -7,9 +7,7 @@
    says so. */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
-import { WebView as WebView0 } from "react-native-webview";
-// The package's class typings do not match React 19.3's yet; the component works.
-const WebView = WebView0 as any;
+import { HtmlView, type HtmlViewHandle } from "@/components/HtmlView";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/lib/auth";
 import { useKit } from "@/lib/kitdata";
@@ -21,7 +19,7 @@ type Pos = Record<string, { lat: number; lon: number }>;
 export default function MapScreen() {
   const kit = useKit();
   const { user } = useAuth();
-  const web = useRef<any>(null);
+  const web = useRef<HtmlViewHandle | null>(null);
   const [pos, setPos] = useState<Pos>({});
   const [placing, setPlacing] = useState<string | null>(null);
   const posKey = "gv.pos:" + (kit.demo ? "demo" : user?.email || "");
@@ -52,12 +50,12 @@ export default function MapScreen() {
     return out;
   }, [loc && loc.lat, loc && loc.lon, tags.length, pos, kit.readings]);
 
-  useEffect(() => { web.current?.injectJavaScript(`window.gvSet && gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)}); true;`); }, [markers, placing]);
+  useEffect(() => { web.current?.run(`window.gvSet && gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)})`); }, [markers, placing]);
 
-  const onMessage = async (e: any) => {
+  const onMessage = async (data: string) => {
     try {
-      const m = JSON.parse(e.nativeEvent.data);
-      if (m.t === "ready") web.current?.injectJavaScript(`gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)}); true;`);
+      const m = JSON.parse(data);
+      if (m.t === "ready") web.current?.run(`gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)})`);
       if (m.t === "tap" && placing) {
         const next = { ...pos, [placing]: { lat: m.lat, lon: m.lon } };
         setPos(next); setPlacing(null);
@@ -72,7 +70,7 @@ export default function MapScreen() {
       {kit.demo ? <SimBanner /> : null}
       {loc ? (
         <View style={{ flex: 1 }}>
-          <WebView ref={web} originWhitelist={["*"]} source={{ html: HTML }} onMessage={onMessage} javaScriptEnabled style={{ flex: 1 }} />
+          <HtmlView ref={web} html={HTML} onMessage={onMessage} />
           {placing ? <View style={{ position: "absolute", top: 8, left: 8, right: 8, backgroundColor: C.ink, borderRadius: 10, padding: 10 }}>
             <Text style={{ color: "#fff", fontWeight: "700" }}>Tap the map where this Sapling Tag is.</Text>
             <Pressable onPress={() => setPlacing(null)}><Text style={{ color: "#bff0dd", marginTop: 4 }}>Cancel</Text></Pressable>
@@ -111,7 +109,7 @@ function esc(s){return String(s).replace(/[&<>]/g,function(c){return{'&':'&amp;'
 window.gvSet=function(ms,pl){placing=pl;lay.clearLayers();var b=[];ms.forEach(function(m){
  var ic=L.divIcon({className:'',html:'<div class="'+(m.kind==='kit'?'k':'t'+(m.placed?'':' u'))+(m.sim?' sim':'')+'"></div>',iconSize:m.kind==='kit'?[28,28]:[18,18]});
  L.marker([m.lat,m.lon],{icon:ic}).bindPopup('<b>'+esc(m.title)+'</b>'+(m.sim?' <b style="color:#e5484d">SIMULATED</b>':'')+'<br>'+m.body).addTo(lay);b.push([m.lat,m.lon]);});
- if(b.length&&!fitted){map.fitBounds(L.latLngBounds(b).pad(0.6),{maxZoom:18});fitted=true;}};
+ if(b.length&&!fitted){map.fitBounds(L.latLngBounds(b).pad(0.6),{maxZoom:16});fitted=true;}};
 map.on('click',function(e){if(placing)window.ReactNativeWebView.postMessage(JSON.stringify({t:'tap',lat:e.latlng.lat,lon:e.latlng.lng}));});
 window.ReactNativeWebView.postMessage(JSON.stringify({t:'ready'}));
 </script></body></html>`;

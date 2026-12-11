@@ -1,10 +1,10 @@
 /* Terms of Use and Privacy Policy: the first-launch prompt (TermsGate) and
    the text itself (LegalText), which Account → Terms / Privacy also shows. */
 import React, { useEffect, useRef, useState } from "react";
-import { Animated, Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Animated, Linking, Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { PRIVACY, Section, TERMS, TERMS_VERSION } from "@/lib/terms";
+import { PRIVACY, Section, TERMS, TERMS_URL, TERMS_VERSION } from "@/lib/terms";
 import { Brand, Button, C, P, s } from "./ui";
 
 const KEY = "gv.terms";
@@ -19,7 +19,8 @@ export function LegalText({ doc }: { doc: "terms" | "privacy" }) {
           {x.p.map((p, i) => <P key={i} style={{ marginBottom: 6 }}>{p}</P>)}
         </View>
       ))}
-      <P fine>Version {TERMS_VERSION}</P>
+      <P fine>Version {TERMS_VERSION}. Also online at{" "}
+        <Text style={{ color: C.green, textDecorationLine: "underline" }} onPress={() => Linking.openURL(TERMS_URL + (doc === "privacy" ? "#privacy" : "#terms"))}>{TERMS_URL.replace("https://", "")}</Text></P>
     </View>
   );
 }

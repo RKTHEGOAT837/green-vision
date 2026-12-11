@@ -4,7 +4,8 @@ import { Platform } from "react-native";
 import NfcManager, { Ndef, NfcTech, type NdefRecord } from "react-native-nfc-manager";
 import { STICKER_PACKAGE, parseSaplingId, saplingUri } from "./sapling";
 
-export type NfcState = "ok" | "off" | "none";
+export type NfcState = "ok" | "off" | "none" | "web";
+export const NFC_WEB_MSG = "";
 
 let started = false;
 async function start() {

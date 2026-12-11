@@ -79,6 +79,12 @@ export const hubOnline = (h: Hub, now: number) => {
 export const signalWord = (rssi: number) =>
   rssi > -60 ? "strong" : rssi > -72 ? "good" : rssi > -82 ? "weak" : "very weak";
 
+/** A kit code as the server wants it: the 16 characters after "GV-", or null. */
+export function normKitCode(code: string): string | null {
+  const c = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const n = c.length === 18 && c.startsWith("GV") ? c.slice(2) : c;
+  return n.length === 16 ? n : null;
+}
 export const shortId = (dev: string) => String(dev || "").slice(-4).toUpperCase();
 export function moduleName(dev: string, kind: Kind, last?: Reading | null) {
   const k = kind === "tag" ? (last && last.v && last.v.has_t ? "Sapling Tag A" : "Sapling Tag") : KIND_NAME[kind] || "Module";

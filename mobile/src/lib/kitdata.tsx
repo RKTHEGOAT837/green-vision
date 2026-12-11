@@ -16,7 +16,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api, lanDevices } from "./api";
 import { useAuth } from "./auth";
 import { demoKit } from "./demo";
-import { type Hub, type LanInfo, type Reading, mergeReadings } from "./kit";
+import { type Hub, type LanInfo, type Reading, mergeReadings, normKitCode } from "./kit";
 
 export interface KitStatus { known: boolean; activated: boolean; kit: string | null; since: number | null }
 
@@ -137,9 +137,8 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
 
   const activate = useCallback(async (code: string) => {
     if (!user) return { ok: false, msg: "Sign in first: the kit is linked to the account that activates it." };
-    const c = String(code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const n = c.length === 18 && c.startsWith("GV") ? c.slice(2) : c;
-    if (n.length !== 16) return { ok: false, msg: "A kit code is GV- followed by 16 letters and numbers, as printed on the card in the kit's box." };
+    const n = normKitCode(code);
+    if (!n) return { ok: false, msg: "A kit code is GV- followed by 16 letters and numbers, as printed on the card in the kit's box." };
     const r = await api("/field/activate", { method: "POST", body: { code: n }, session: user.session });
     if (r.status === 200 && r.j && r.j.activated) {
       setStatus({ known: true, activated: true, kit: r.j.kit || null, since: Date.now() });

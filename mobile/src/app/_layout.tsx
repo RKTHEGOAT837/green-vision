@@ -6,11 +6,13 @@ import { AuthProvider } from "@/lib/auth";
 import { KitProvider } from "@/lib/kitdata";
 import { ThemeProvider } from "@/lib/theme";
 import { TermsGate } from "@/components/Legal";
+import { WebGate } from "@/components/WebGate";
 import { C } from "@/components/ui";
 
 export default function Root() {
   return (
     <SafeAreaProvider>
+      <WebGate>
       <AuthProvider>
         <KitProvider>
           <ThemeProvider>
@@ -35,6 +37,7 @@ export default function Root() {
           </ThemeProvider>
         </KitProvider>
       </AuthProvider>
+      </WebGate>
     </SafeAreaProvider>
   );
 }
