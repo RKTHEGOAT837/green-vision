@@ -1,6 +1,7 @@
 /* The Green Vision account API (the Cloudflare Worker in worker/src/index.js),
    the same one the desktop app uses. */
 import Constants from "expo-constants";
+import { Platform } from "react-native";
 
 export const API_BASE: string = String(
   (Constants.expoConfig?.extra as any)?.apiBase || "https://green-vision-api.greenvision-rk.workers.dev"
@@ -15,7 +16,12 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? 20000);
   try {
-    const headers: Record<string, string> = { "Content-Type": "application/json", "X-GV-Client": "mobile" };
+    /* X-GV-Client only from the native apps: in a browser (the iPhone web
+       app) a custom header needs the Worker's CORS preflight to name it,
+       and the deployed Worker did not, so every call failed before it was
+       made. The native apps are not subject to CORS. */
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (Platform.OS !== "web") headers["X-GV-Client"] = "mobile";
     if (opts.session) headers.Authorization = "Bearer " + opts.session;
     const r = await fetch(API_BASE + path, {
       method: opts.method || "GET", headers, signal: ctl.signal,

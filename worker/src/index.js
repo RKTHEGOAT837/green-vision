@@ -108,7 +108,7 @@ const CORS = {
      that does not name the header is refused before the request is ever
      made - which surfaces as "Failed to fetch" with nothing in the
      Worker's log, because the Worker was never asked. */
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GV-Filename, X-Team-Key",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GV-Filename, X-Team-Key, X-GV-Client",
   "Access-Control-Max-Age": "86400"
 };
 

@@ -4,7 +4,7 @@ import { useAuth } from "@/lib/auth";
 import { useKit } from "@/lib/kitdata";
 import { alertsOf, modulesOf } from "@/lib/kit";
 import { C } from "@/components/ui";
-import { BellIcon, ChartIcon, KitIcon, MapIcon, UserIcon } from "@/components/icons";
+import { AskIcon, BellIcon, ChartIcon, KitIcon, MapIcon, UserIcon } from "@/components/icons";
 
 export default function TabsLayout() {
   const { ready, user, demo } = useAuth();
@@ -20,6 +20,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="readings" options={{ title: "Readings", tabBarIcon: p => <ChartIcon color={p.color} /> }} />
       <Tabs.Screen name="alerts" options={{ title: "Alerts", tabBarBadge: n ? n : undefined, tabBarIcon: p => <BellIcon color={p.color} /> }} />
       <Tabs.Screen name="map" options={{ title: "Map", tabBarIcon: p => <MapIcon color={p.color} /> }} />
+      <Tabs.Screen name="assistant" options={{ title: "Ask", headerTitle: "Planning assistant", tabBarIcon: p => <AskIcon color={p.color} /> }} />
       <Tabs.Screen name="account" options={{ title: "Account", tabBarIcon: p => <UserIcon color={p.color} /> }} />
     </Tabs>
   );
