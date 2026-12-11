@@ -19,7 +19,10 @@
 :root{
   --bg:#f4f7f6; --bg2:#e9f0ee; --ink:#0d2a26; --ink-soft:#42615b; --line:#d5e2dd;
   --card:rgba(255,255,255,.72); --card-solid:#ffffff; --glass-brd:rgba(255,255,255,.6);
-  --brand:#12b981; --brand-dk:#0e9f6e;
+  --brand:#12b981; --brand-dk:#087a55;
+  /* --brand-dk is mostly TEXT (eyebrows, labels, tour step counts). #0e9f6e
+     measured 3.3:1 on the white cards in light mode; #087a55 is 5.3:1.
+     Dark mode keeps #0e9f6e, which passes on its dark cards. */
   /* --brand is the identity colour and stays as it is for icons,
      borders, rings and tints. But WHITE TEXT on it measures 2.54:1,
      against the 4.5:1 WCAG AA needs at these sizes — so every solid
@@ -31,6 +34,7 @@
   --blur:saturate(150%) blur(14px);
 }
 [data-theme="dark"]{
+  --brand-dk:#0e9f6e;
   --bg:#0a1512; --bg2:#0f1f1b; --ink:#e6f2ee; --ink-soft:#9fc2b8; --line:#1e332d;
   --card:rgba(18,32,28,.7); --card-solid:#12201c; --glass-brd:rgba(255,255,255,.08);
   --shadow:0 12px 34px -10px rgba(0,0,0,.6); --shadow-sm:0 6px 18px -6px rgba(0,0,0,.55);
@@ -286,7 +290,7 @@ body.gv-rtl .gva-bot{align-self:flex-end;}
 #gvaFab{position:absolute;right:calc(14px + var(--gv-ir,0px));bottom:22px;z-index:1200;display:flex;align-items:center;
   gap:8px;padding:11px 17px 11px 14px;border:0;border-radius:16px;font-family:'Sora',sans-serif;
   font-weight:700;font-size:14px;color:#fff;
-  background:linear-gradient(135deg,var(--brand),var(--sky));
+  background:linear-gradient(135deg,var(--brand-solid),#1f5fc4);
   /* right belongs in this declaration: a second `transition` in the same rule
      replaces the first outright rather than adding to it. */
   box-shadow:0 10px 26px -8px rgba(18,185,129,.65);transition:transform .14s,opacity .14s,right .18s;}
@@ -4887,6 +4891,13 @@ textarea.gva-in{ min-height:74px; resize:vertical; font-size:14px; }
 /* White on the bright brand green measured 2.5:1. The selected tab uses the
    deeper --brand-solid that exists for exactly this (5.35:1). */
 .gv-tabs button.on{ background:var(--brand-solid); }
+
+/* Light-mode contrast. The status colours (--pc on provenance tags, --ac
+   on the big area figure) are bright tints made for dark cards; on white
+   they measured 1.8 to 2.5:1. In light mode the text is the same hue
+   taken darker; borders and tints keep the bright colour. */
+html:not([data-theme="dark"]) .gv-prov{ color:color-mix(in srgb,var(--pc) 60%,#000); opacity:1; }
+html:not([data-theme="dark"]) .gv-areabig{ color:color-mix(in srgb,var(--ac) 68%,#000); }
 
 /* The Terms of Use and Privacy Notice card (gvTerms). Themed through the
    page's own tokens, so it is light or dark with the rest of the app. */
@@ -9607,7 +9618,7 @@ function drawTrafficPanel() {
     <div class="gv-bnlist">
       ${scored.slice(0, 10).map((b, i) => `
         <button class="gv-bnrow" data-i="${i}">
-          <i style="background:${congColor(b.c)}">${b.c}</i>
+          <i style="background:${b.c >= 58 && b.c < 78 ? "#dc2626" : congColor(b.c)};color:${b.c >= 58 ? "#fff" : "#0d2a26"}">${b.c}</i>
           <div>
             <b>${b.names.length ? b.names.join(" \u00D7 ") : (BOTTLENECK_ICON[b.kind] || BOTTLENECK_ICON.junction).t + " " + (i + 1)}</b>
             <span>${b.why.join(" \u00B7 ")}</span>
