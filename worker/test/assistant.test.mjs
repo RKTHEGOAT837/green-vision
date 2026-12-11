@@ -97,6 +97,8 @@ r = await ask({ question: "Which trees for a 2 km road median in Ahmedabad?", pl
 check("answers", r.status === 200 && r.j.ok && /Pongamia/.test(r.j.reply), r);
 check("names the model", r.j.written_by && /Llama 3.3 70B/.test(r.j.written_by), r.j.written_by);
 check("names its sources", Array.isArray(r.j.sources) && r.j.sources.some(s => /Open-Meteo weather/.test(s.name)) && r.j.sources.some(s => /CPCB/.test(s.name)) && r.j.sources.some(s => /field kit/.test(s.name)) && r.j.sources.some(s => /species table/.test(s.name)), r.j.sources);
+check("labels sources Measured / Modelled / Assumed", ["Measured", "Modelled", "Assumed"].every(k => r.j.sources.some(s => s.kind === k)), r.j.sources);
+check("says the wording is AI-written", /AI-written by Llama/.test(r.j.ai_note || ""), r.j.ai_note);
 check("geocoded the place", r.j.place && /Ahmedabad/.test(r.j.place.name), r.j.place);
 const sys = prompts.at(-1).input.messages[0].content;
 check("facts carry weather, CPCB air, the kit and species", /Weather now/.test(sys) && /CPCB National AQI \d+ \(Moderate\)/.test(sys) && /Sapling Tag A1B2 .*calibrated.*probe 1 17%/.test(sys) && /Neem \(Azadirachta indica\)/.test(sys), sys.slice(0, 900));

@@ -128,14 +128,14 @@ export async function placeFacts(fetchFn, lat, lon) {
     if (mx.length) lines.push("Next 7 days: highest daytime temperature " + r1(Math.max(...mx)) + " C, lowest night temperature " + r1(Math.min(...mn)) +
       " C, total rain " + r1(rain.reduce((s, x) => s + x, 0)) + " mm, total evaporation demand (reference ET0) " + r1(et0.reduce((s, x) => s + x, 0)) + " mm");
     if (c.soil_moisture_3_to_9cm != null) lines.push("Soil water at 3-9 cm (model): " + Math.round(c.soil_moisture_3_to_9cm * 100) + "% by volume; soil surface temperature " + r1(c.soil_temperature_0cm) + " C");
-    sources.push({ name: "Open-Meteo weather and soil forecast (weather model, not a local measurement)", url: "https://open-meteo.com" });
+    sources.push({ kind: "Modelled", name: "Open-Meteo weather and soil forecast (weather model, not a local measurement)", url: "https://open-meteo.com" });
   }
   if (a && a.current) {
     const c = a.current;
     const q = cpcbAQI({ pm25: c.pm2_5, pm10: c.pm10, no2: c.nitrogen_dioxide, o3: c.ozone });
     lines.push("Air now (model): PM2.5 " + r1(c.pm2_5) + " ug/m3, PM10 " + r1(c.pm10) + " ug/m3" +
       (q ? "; CPCB National AQI " + q.aqi + " (" + q.band + "), driven by " + q.driver + ". CPCB bands are defined on 24-hour averages; this is the current hourly value" : ""));
-    sources.push({ name: "Open-Meteo air quality (CAMS model), converted to the CPCB National AQI with CPCB's breakpoints", url: "https://open-meteo.com/en/docs/air-quality-api" });
+    sources.push({ kind: "Modelled", name: "Open-Meteo air quality (CAMS model), converted to the CPCB National AQI with CPCB's breakpoints", url: "https://open-meteo.com/en/docs/air-quality-api" });
   }
   return { lines, sources };
 }
@@ -177,7 +177,7 @@ export async function kitFacts(DB, email, now) {
     const when = new Date(r.measured_at).toISOString().slice(0, 16).replace("T", " ") + " UTC";
     lines.push("Your field kit, " + (KIND[r.kind] || "module") + " " + short(r.dev) + " at " + when + " (" + (r.cal ? "calibrated" : "uncalibrated") + "): " + parts.join(", "));
   }
-  return { lines, where, sources: lines.length ? [{ name: "Your Green Vision field kit (" + lines.length + " module" + (lines.length === 1 ? "" : "s") + ", newest reading per module, last 48 hours)" }] : [] };
+  return { lines, where, sources: lines.length ? [{ kind: "Measured", name: "Your Green Vision field kit (" + lines.length + " module" + (lines.length === 1 ? "" : "s") + ", newest reading per module, last 48 hours)" }] : [] };
 }
 
 function speciesLines() {
@@ -242,7 +242,7 @@ export async function assistantRoute({ DB, AI, method, body, email, kitOk, json,
   ].join("\n");
 
   const sources = [...pf.sources, ...kit.sources,
-    { name: "Green Vision species table (engine) and planting costs (studio TREE_ECON): indicative planning figures, not site-verified" }];
+    { kind: "Assumed", name: "Green Vision species table (engine) and planting costs (studio TREE_ECON, 250 INR all-in per tree): indicative planning figures, not site-verified" }];
 
   const system = SYSTEM(LANGS[lang], facts);
   let reply = "", bad = [];
@@ -257,6 +257,7 @@ export async function assistantRoute({ DB, AI, method, body, email, kitOk, json,
     bad = ungrounded(reply, facts, question);
     if (!bad.length) {
       return json(200, { ok: true, reply, written_by: MODEL_NAME, model: MODEL, sources, place,
+        ai_note: "AI-written by " + MODEL_NAME + ": the wording is the model's, the figures are from the sources below; not a measured answer.",
         checked: "Every figure in this answer was checked against the facts it was given." });
     }
   }

@@ -12,8 +12,8 @@ import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { Button, C, Card, Field, P, s } from "@/components/ui";
 
-interface Source { name: string; url?: string }
-interface Turn { q: string; place: string; a?: string; by?: string; sources?: Source[]; grounded?: boolean; err?: string; at: number }
+interface Source { name: string; url?: string; kind?: string }
+interface Turn { q: string; place: string; a?: string; by?: string; note?: string; sources?: Source[]; grounded?: boolean; err?: string; at: number }
 
 const KEY = "gv.assistant";
 const CITIES = ["Ahmedabad", "Bengaluru", "Chennai", "Delhi", "Mumbai"];
@@ -63,7 +63,7 @@ export default function Assistant() {
     const r = await api("/assistant/ask", { method: "POST", session: user.session, timeoutMs: 45000,
       body: { question, place: where || undefined, lang: "en" } });
     const done: Turn = r.status === 200 && r.j && r.j.reply
-      ? { ...pending, a: String(r.j.reply), by: String(r.j.written_by || ""), sources: r.j.sources || [], grounded: r.j.grounded !== false,
+      ? { ...pending, a: String(r.j.reply), by: String(r.j.written_by || ""), note: r.j.ai_note ? String(r.j.ai_note) : undefined, sources: r.j.sources || [], grounded: r.j.grounded !== false,
           place: r.j.place ? r.j.place.name : (where ? label + " (not found)" : "no place") }
       : { ...pending, err: r.status === 0 ? "No connection. Try again when you are online."
           : r.status === 404 || r.status === 503 ? "The assistant is not switched on on the Green Vision server yet. It will work here as soon as it is, with no app update needed."
@@ -119,10 +119,10 @@ export default function Assistant() {
                   <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 8 }}>
                     <Text style={{ color: t.grounded ? C.green : C.warnFg, fontSize: 12, fontWeight: "700" }}>
                       {t.grounded ? "✓ Every figure checked against the sources below" : "AI answer withheld: figures could not be checked"}</Text>
-                    <Text style={{ color: C.soft, fontSize: 12, marginTop: 4 }}>Written by {t.by || "Green Vision"}</Text>
+                    <Text style={{ color: C.soft, fontSize: 12, marginTop: 4 }}>{t.note || "Written by " + (t.by || "Green Vision")}</Text>
                     {(t.sources || []).map((src, k) => (
                       <Text key={k} style={{ color: C.soft, fontSize: 12, marginTop: 2 }}
-                        onPress={src.url ? () => Linking.openURL(src.url!) : undefined}>• {src.name}</Text>
+                        onPress={src.url ? () => Linking.openURL(src.url!) : undefined}>• {src.kind ? src.kind + ": " : ""}{src.name}</Text>
                     ))}
                   </View>
                 ) : null}
