@@ -40,10 +40,13 @@
 //   {"cmd":"key","device":..,"key":..,"url":..}   (from the app's device registration)
 //   {"cmd":"calib","dev":..,"what":"soil_dry|soil_wet|dust_zero|pen_tare|pen_scale|reset","probe":n,"grams":g}
 //   {"cmd":"forget"}                              (clear Wi-Fi, key, queue, new LAN token)
+//   {"cmd":"test","what":"led|lcd|buzzer|all"}    (hardware self-test, about 4 s; 1.2.5+)
 //
 // Local network (Wi-Fi only), CORS open, token in the X-GV-Token header:
 //   GET /api/hello                -> {"hub","fw","ip"}                   (no token needed)
 //   GET /api/readings?since=<id>  -> {"hub","next":id,"readings":[{"id",...reading}]}   (token)
+//   POST /api/cmd  body {"cmd":"test"|"calib"|"devices",...} -> {"ok"}  (token; 1.2.5+: setup and
+//                  calibration from the app on the same Wi-Fi, same commands as over USB)
 #include <Arduino.h>
 #include <WiFi.h>
 #include <esp_now.h>
@@ -66,7 +69,7 @@
 #include <esp_timer.h>
 #include <nvs_flash.h>
 
-static const char* FW = "1.2.4";   // 1.2.4: settings survive a full/corrupt NVS (checked saves, self-repair, file copy), Wi-Fi retries forever; 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.5";   // 1.2.5: hardware self-test (LED, LCD, buzzer) and calibration over Wi-Fi; 1.2.4: settings survive a full/corrupt NVS (checked saves, self-repair, file copy), Wi-Fi retries forever; 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 // Modules one Hub can look after. A bigger site adds Hubs (radio range, not
 // this number, is usually the limit); the app's module planner says how many.
@@ -595,6 +598,11 @@ static void handleCommand(const String& line) {
     for (auto& x : recent) x = "";
     cfgBackup(); startWifi(); ackApp("forget", true, "Wi-Fi, key, location and stored readings cleared; new LAN token");
   }
+  else if (c == "test") {
+    String w = d["what"] | "all";
+    startTest(w);
+    ackApp("test", testWhat != 0, testWhat ? "self-test running: watch the light, listen for 3 beeps, read the screen" : "unknown test");
+  }
   else ackApp(c.c_str(), false, "unknown command");
 }
 
@@ -679,7 +687,8 @@ static String newToken() {
 }
 static void cors() {
   web.sendHeader("Access-Control-Allow-Origin", "*");
-  web.sendHeader("Access-Control-Allow-Headers", "X-GV-Token");
+  web.sendHeader("Access-Control-Allow-Headers", "X-GV-Token, Content-Type");
+  web.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   web.sendHeader("Access-Control-Allow-Private-Network", "true");
   web.sendHeader("Cache-Control", "no-store");
 }
@@ -699,6 +708,21 @@ static bool tokenOk() {
 }
 // The Hub and every module it knows, for the app's kit status over Wi-Fi
 // (the same fields as the USB "hello" and "devices" lines).
+// Setup from the app on the same Wi-Fi (1.2.5+): only the commands that are
+// safe to take from the local network. Wi-Fi details, the account key and
+// "forget" still need USB.
+static void handleCommand(const String& line);
+static void webCmd() {
+  cors();
+  if (!tokenOk()) return;
+  String body = web.arg("plain");
+  JsonDocument d;
+  if (body.length() > 400 || deserializeJson(d, body)) { web.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}"); return; }
+  String c = d["cmd"] | "";
+  if (c != "test" && c != "calib" && c != "devices") { web.send(403, "application/json", "{\"ok\":false,\"error\":\"needs USB\"}"); return; }
+  handleCommand(body);
+  web.send(200, "application/json", "{\"ok\":true}");
+}
 static void webDevices() {
   cors();
   if (!tokenOk()) return;
@@ -759,6 +783,8 @@ static void webStart() {
   web.on("/api/readings", HTTP_GET, webReadings);
   web.on("/api/readings", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.on("/api/devices", HTTP_GET, webDevices);
+  web.on("/api/cmd", HTTP_POST, webCmd);
+  web.on("/api/cmd", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.on("/api/devices", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.on("/api/hello", HTTP_OPTIONS, [] { cors(); web.send(204); });
   web.onNotFound([] { cors(); web.send(404, "application/json", "{\"error\":\"not found\"}"); });
@@ -766,9 +792,52 @@ static void webStart() {
   webUp = true;
 }
 
+// ---------------------------------------------------------------- self-test
+// Run from the app's Setup: each part is shown working in turn so a loose
+// wire is obvious. It runs inside loop() a step at a time, so radio packets,
+// USB and Wi-Fi keep being served while it plays (about 4 s).
+static uint8_t testWhat = 0;      // bit 1 LED, 2 LCD, 4 buzzer
+static uint32_t testStart = 0; static int testStep = -1;
+static const uint32_t TEST_MS = 4200;
+static void startTest(const String& w) {
+  testWhat = w == "led" ? 1 : w == "lcd" ? 2 : w == "buzzer" ? 4 : w == "all" ? 7 : 0;
+  testStart = millis(); testStep = -1;
+}
+static bool runTest() {
+  if (!testWhat) return false;
+  uint32_t t = millis() - testStart;
+  if (t >= TEST_MS) {
+    testWhat = 0; testStep = -1; digitalWrite(PIN_BUZ, 0); rgb(0, 0, 0);
+    extern uint32_t lcdNext; lcdNext = 0;   // the normal screen comes straight back
+    return false;
+  }
+  int step = t / 600;                      // 0..6
+  if (testWhat & 4) digitalWrite(PIN_BUZ, (t < 150) || (t >= 300 && t < 450) || (t >= 600 && t < 900));
+  if (step == testStep) return true;
+  testStep = step;
+  if (testWhat & 1) {
+    static const bool C[7][3] = {{1,0,0},{0,1,0},{0,0,1},{1,1,1},{1,1,0},{0,1,1},{0,0,0}};
+    rgb(C[step][0], C[step][1], C[step][2]);
+  } else rgb(0, 0, 0);
+  if (testWhat & 2) {
+    char l1[17], l2[17];
+    if (step < 2) { snprintf(l1, sizeof l1, "LCD TEST  1/3"); snprintf(l2, sizeof l2, "every box lit:"); }
+    else if (step < 4) { memset(l1, 0xFF, 16); memset(l2, 0xFF, 16); l1[16] = l2[16] = 0; }   // all pixels on
+    else if (step < 6) { snprintf(l1, sizeof l1, "ABCDEFGHIJKLMNOP"); snprintf(l2, sizeof l2, "0123456789!?%%&*#"); }
+    else { snprintf(l1, sizeof l1, "LCD TEST  DONE"); snprintf(l2, sizeof l2, "all OK? see app"); }
+    lcd.setCursor(0, 0); lcd.print(l1); for (int i = strlen(l1); i < 16; i++) lcd.print(' ');
+    lcd.setCursor(0, 1); lcd.print(l2); for (int i = strlen(l2); i < 16; i++) lcd.print(' ');
+  } else if (step == 0) {
+    lcd.setCursor(0, 0); lcd.print("SELF-TEST       ");
+    lcd.setCursor(0, 1); lcd.print((testWhat & 1) ? (testWhat & 4 ? "light + buzzer  " : "status light    ") : "buzzer          ");
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------- display
-static uint32_t lcdNext = 0; static int lcdIdx = 0;
+uint32_t lcdNext = 0; static int lcdIdx = 0;
 static void updateDisplay() {
+  if (runTest()) return;
   uint32_t now = millis();
   bool alert = false, stale = false, warn = false; int count = 0;
   bool waterSoon = false, heatSoon = false; uint16_t faults = 0; bool stone = false, dustOdd = false;

@@ -35,6 +35,35 @@
   --card:rgba(18,32,28,.7); --card-solid:#12201c; --glass-brd:rgba(255,255,255,.08);
   --shadow:0 12px 34px -10px rgba(0,0,0,.6); --shadow-sm:0 6px 18px -6px rgba(0,0,0,.55);
 }
+/* Tells Chromium which way the page is themed, so its own parts match:
+   scrollbars, checkboxes, date and number inputs, <select> lists and the
+   autofill tint. Without it every scrollbar stayed a white bar in dark mode. */
+:root{ color-scheme:light; }
+[data-theme="dark"]{ color-scheme:dark; }
+
+/* Appearance: the toolbar's menu, and the three-way control used in the
+   ··· menu and in Your account. */
+.gv-appearpop{ position:fixed; z-index:6150; min-width:236px; padding:6px; border-radius:14px; }
+.gv-appearpop-h{ font:800 10.5px 'Manrope',sans-serif; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--ink-soft); padding:6px 10px 4px; }
+.gv-appearpop button{ display:flex; align-items:center; gap:10px; width:100%; border:0; background:transparent;
+  color:var(--ink); padding:9px 10px; border-radius:9px; font:700 13.5px 'Manrope',sans-serif; text-align:left; }
+.gv-appearpop button:hover,.gv-appearpop button:focus-visible{ background:var(--bg2); outline:none; }
+.gv-appearpop button span{ flex:1; }
+.gv-appearpop button i{ display:block; font-style:normal; font-weight:600; font-size:11.5px; color:var(--ink-soft); }
+.gv-appearpop button>svg:first-child{ color:var(--ink-soft); flex:none; }
+.gv-appearpop-tick{ visibility:hidden; color:var(--brand); flex:none; }
+.gv-appearpop button.on .gv-appearpop-tick{ visibility:visible; }
+.gv-appearpop button.on>svg:first-child{ color:var(--brand); }
+.gv-appearpop-now{ margin:2px 10px 6px; font-size:11.5px; color:var(--ink-soft); }
+.gv-appearpop-now:empty{ display:none; }
+.gv-appear{ display:grid; grid-template-columns:repeat(3,1fr); gap:3px; padding:3px; border-radius:11px;
+  background:var(--bg2); border:1px solid var(--line); }
+.gv-appear button{ display:flex; align-items:center; justify-content:center; gap:6px; border:0; background:transparent;
+  color:var(--ink-soft); padding:7px 6px; border-radius:8px; font:700 12.5px 'Manrope',sans-serif; }
+.gv-appear button:hover{ color:var(--ink); }
+.gv-appear button.on{ background:var(--card-solid); color:var(--ink); box-shadow:var(--shadow-sm); }
+.gv-appear button:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:1px; }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 /* The app is a full-screen map: it must never scroll as a document.
 
@@ -692,6 +721,145 @@ body.gv-tbtiny .searchwrap{min-width:64px;}
     <p style="font-size:11px;margin-top:14px;opacity:.8">Runs free, no keys. You can use everything without an account.</p>
   </div>
 </div>
+
+<!-- THE TERMS OF USE AND THE PRIVACY NOTICE, in one place.
+
+     The first-launch screen (gvTerms, below) shows these, and
+     scripts/make_terms_pages.py turns the same text into docs/terms.html and
+     docs/privacy.html on the website, so the app and the web never say two
+     different things. Edit the words here, then bump GV_TERMS_VERSION: every
+     copy asks for agreement again on its next start.
+
+     DRAFT. Written to match what the app actually does (December 2026), for
+     the owner to review. Not legal advice. Items in [square brackets] are
+     decisions only the owner can make. -->
+<template id="gvTermsDoc">
+<section data-doc="summary">
+  <ul>
+    <li><b>Free to use, no account needed.</b> Maps, planning, the 3D builder and the AI assistant all work without signing in.</li>
+    <li><b>Your analysis and AI run on this computer.</b> Questions you ask the assistant and photos you check are processed on your computer and are not sent to an AI company.</li>
+    <li><b>An account is optional.</b> If you sign in with your email, we store your projects, chats, places and field-kit readings so they follow you to your other devices.</li>
+    <li><b>We never sell your data</b> and there are no adverts or advertising trackers.</li>
+    <li><b>Planning figures are estimates.</b> Check them on site and with a qualified professional before you build or spend.</li>
+  </ul>
+</section>
+
+<section data-doc="terms">
+  <p class="gvt-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
+  <h2>Terms of Use</h2>
+  <p class="gvt-meta">Version <span data-terms-version></span></p>
+
+  <h3>1. Who we are</h3>
+  <p>Green Vision is an environmental planning app made and run by Rishabh Khara (&ldquo;we&rdquo;, &ldquo;us&rdquo;). You can reach us at <a href="mailto:greenvision.support@gmail.com">greenvision.support@gmail.com</a>. These terms apply to the Green Vision desktop app, the phone app (Android and iPhone), the web version, the website and the Green Vision field kit software.</p>
+
+  <h3>2. Agreeing to these terms</h3>
+  <p>By choosing &ldquo;I agree&rdquo;, or by using Green Vision, you accept these terms and confirm you have read the Privacy Notice. If you do not agree, do not use the app. If you use Green Vision for an organisation, such as a municipal body, an NGO, a school or a company, you confirm you are allowed to accept these terms for it. [Owner to decide: a minimum age, for example 13, or under 18 only with a parent's or school's permission.]</p>
+
+  <h3>3. Using Green Vision</h3>
+  <p>You may use Green Vision free of charge for personal, educational, civic and professional planning work. Please do not:</p>
+  <ul>
+    <li>break the law with it, or use it to harm people, property or the environment;</li>
+    <li>try to get around sign-in, field-kit activation or other protections, or into other people's accounts;</li>
+    <li>overload, probe or attack our servers, or copy the shared Library or other people's content in bulk;</li>
+    <li>upload or publish anything unlawful, misleading, hateful or that you do not have the right to share;</li>
+    <li>pretend to be someone else, or present Green Vision's output as an official government decision when it is not one.</li>
+  </ul>
+
+  <h3>4. Your account</h3>
+  <p>An account is optional. You sign in with a link we email to you; there is no password. Keep access to your email account secure, because anyone who can read it can sign in as you. One account is for one person. We may suspend or end an account that breaks these terms, and we will say why when we can.</p>
+
+  <h3>5. The field kit</h3>
+  <p>A field kit is activated with the code that comes with it, and that code works for one Green Vision account. Readings from an activated kit are linked to that account. Kit codes and Hub tokens belong to your kit; do not share them. The kit uses low-cost sensors: every reading says which sensor made it, when, and whether it was calibrated, and uncalibrated readings, dust (all particles, not only PM2.5) and heat stress are estimates. It is a measuring aid, not a certified instrument or a safety device. Do not use it as the only basis for decisions about health, safety or heat exposure; alerts can arrive late or not at all, for example without signal or with notifications turned off. Follow official guidance and the safety notes that come with the kit. Only put NFC tree stickers on trees and equipment you are allowed to: anyone signed in to Green Vision who taps one sees that sensor's newest soil reading. [Owner to add: terms of sale, delivery, returns and warranty for kits bought through the shop, or a link to them.]</p>
+
+  <h3>6. Planning information is guidance, not professional advice</h3>
+  <p>Green Vision combines satellite data, public datasets, models and catalogue rates. Every figure is marked as measured, modelled or assumed, and many are estimates. Data can be out of date, incomplete or wrong for a particular site. The AI assistant can make mistakes. Before you build, plant, spend money or make a public decision, check the site yourself, confirm local rules and permissions, and get advice from qualified people such as engineers, arborists or horticulturists. You are responsible for the decisions you make with the app.</p>
+
+  <h3>7. Your content</h3>
+  <p>Designs, projects, notes, photos and other material you create or add stay yours. You let us store, copy and process them only as needed to run Green Vision for you, for example to sync them to your other devices. When you publish a design to the Library, other signed-in Green Vision users can see it together with your name, organisation and role until you remove it. When you send us a review or feedback, we may show it in the app and on our website as described in that form.</p>
+
+  <h3>8. Other people's data and services</h3>
+  <p>Green Vision uses maps, imagery and data from other providers, including Esri, OpenStreetMap contributors, NASA, Open-Meteo, ISRIC SoilGrids and CPCB, and open-source software. Their own licences and attributions apply, and we cannot promise they will always be available or accurate.</p>
+
+  <h3>9. Updates</h3>
+  <p>The desktop app checks for updates and downloads them automatically, and some features need a recent version. Updates may add, change or remove features. We will tell you in the app about important changes.</p>
+
+  <h3>10. No guarantee, and limits on liability</h3>
+  <p>Green Vision is provided &ldquo;as is&rdquo; and free of charge. We work to keep it accurate and running, but we do not promise it will be error-free, always available or fit for a particular purpose. As far as the law allows, we are not responsible for indirect or consequential losses, or for losses that come from relying on estimates without checking them. Nothing in these terms limits rights you have by law that cannot be limited. [Owner to review with a lawyer: the exact wording and any cap on liability.]</p>
+
+  <h3>11. Stopping</h3>
+  <p>You can stop using Green Vision at any time. To delete your account and the data stored with it, use Account &rarr; Delete my account in the phone app, or email us from the address you sign in with. We may stop offering Green Vision, or part of it, and will give notice in the app where we can.</p>
+
+  <h3>12. Changes to these terms</h3>
+  <p>When we change these terms, the app shows the new version and asks you to agree again before you carry on. The version you agreed to, and when, is shown in Your account.</p>
+
+  <h3>13. Law</h3>
+  <p>[Owner to confirm: these terms are governed by the laws of India, and disputes go to the courts of a named city, for example Ahmedabad.]</p>
+</section>
+
+<section data-doc="privacy">
+  <p class="gvt-draft">DRAFT for review. This is a plain-English draft prepared for the owner of Green Vision. It is not legal advice and has not yet been reviewed by a lawyer.</p>
+  <h2>Privacy Notice</h2>
+  <p class="gvt-meta">Version <span data-terms-version></span></p>
+
+  <h3>The short version</h3>
+  <p>Green Vision works without an account, and its analysis and AI run on your own computer. If you create an account, we keep what is needed to sync your work and run the field kit. We do not sell your data, we show no adverts, and we use no advertising or analytics trackers.</p>
+
+  <h3>1. Who is responsible</h3>
+  <p>Rishabh Khara, who makes Green Vision, is responsible for your data. Contact: <a href="mailto:greenvision.support@gmail.com">greenvision.support@gmail.com</a>.</p>
+
+  <h3>2. What stays on your computer</h3>
+  <ul>
+    <li><b>Planning and analysis.</b> Area reports, rankings, designs, costing and the 3D builder are worked out by the engine installed with the app.</li>
+    <li><b>The AI assistant and the photo check</b> (desktop app). They run on your computer using models stored on it. Your questions, the assistant's answers and your site photos are not sent to an AI company.</li>
+    <li><b>Settings.</b> Appearance, layout, language and similar choices are stored on this computer only.</li>
+    <li><b>Without an account,</b> your designs are stored only on this computer. Removing the app's data deletes them, so export a copy if you need one.</li>
+  </ul>
+
+  <h3>3. What we store if you have an account</h3>
+  <ul>
+    <li><b>Your email address,</b> to send sign-in links and to identify your account, and sign-in records (when you signed in and how many times).</li>
+    <li><b>Profile answers you choose to give,</b> such as your name, organisation, role, city, a contact number and a picture.</li>
+    <li><b>Your work:</b> projects and designs, the places you have analysed (History), and your conversations with the assistant, so they are available when you sign in on another device. The assistant's answers are still produced on your computer.</li>
+    <li><b>Designs you publish to the Library,</b> with your name, organisation and role, visible to other signed-in users.</li>
+    <li><b>Field-kit data:</b> which kit is activated on your account, the readings your kit uploads (soil wetness, dust, temperature, humidity, soil compaction and similar), the time and position recorded with each reading, the Hub's identifiers and network details, and alert settings and phone notification tokens if you use the phone app.</li>
+    <li><b>The phone app:</b> your sign-in is kept in the phone's secure storage. If you turn on alerts, we store the phone's push token, its platform (Android or iPhone) and its time zone. The phone app never asks for your location, camera, microphone, contacts or photos, and sapling positions you place on its map stay on the phone.</li>
+    <li><b>Tree stickers:</b> when someone signed in taps an NFC sticker on one of your trees, they see that sensor's newest soil moisture, soil temperature and time, but not your email or the rest of your kit.</li>
+    <li><b>Messages you send us:</b> support emails, reviews, and kit orders with the contact details you give, so we can reply and arrange your order.</li>
+  </ul>
+
+  <h3>4. Information sent to other services when you use the app</h3>
+  <p>To show maps and data, the app asks other services for map tiles, imagery, weather, air quality and place names for the area you are looking at. These requests include that area and your computer's internet address, but not your account details. They include Esri, OpenStreetMap and its Overpass and Nominatim services, Open-Meteo and Google Fonts. The &ldquo;near me&rdquo; button asks our server for an approximate, city-level location based on your internet address. Live traffic comes from TomTom. AI models are downloaded from Hugging Face, and updates from GitHub.</p>
+
+  <h3>5. Who processes data for us</h3>
+  <p>Our server and database run on Cloudflare. Sign-in and notification emails are sent through Brevo or Resend. Phone notifications go through Expo&rsquo;s push service. Downloads and updates are served by GitHub. These providers handle data only to provide their service to us. Some of them store or process data outside India.</p>
+
+  <h3>6. What we do not do</h3>
+  <ul>
+    <li>We do not sell or rent your personal data.</li>
+    <li>We do not show adverts or use advertising or analytics trackers.</li>
+    <li>We do not use your designs, chats or photos to train AI models.</li>
+    <li>We do not share your data with anyone else unless you publish it, ask us to, or the law requires it.</li>
+  </ul>
+
+  <h3>7. Why we use your data</h3>
+  <p>We use your data to provide the features you choose (accounts, sync, the Library and the field kit), to keep the service secure and prevent abuse, to answer you, and to meet legal duties. Where the law asks for consent, we rely on the consent you give in the app, and you can withdraw it at any time.</p>
+
+  <h3>8. How long we keep it</h3>
+  <p>We keep account data while your account is open. You can clear your History in the app at any time. If you ask us to delete your account (Account &rarr; Delete my account in the phone app, or by email), we delete your account data, projects, chats, History and field-kit readings [owner to confirm: within 30 days], except where the law requires us to keep something. Designs you published to the Library are removed too. Sign-in links expire after 15 minutes.</p>
+
+  <h3>9. Your choices and rights</h3>
+  <p>You can use Green Vision without an account. If you have one, you can see and change your profile in Your account, ask us for a copy of your data, ask us to correct or delete it, and withdraw consent. Email <a href="mailto:greenvision.support@gmail.com">greenvision.support@gmail.com</a> from the address you sign in with. You may also complain to the data protection authority where you live; in India that is the Data Protection Board of India.</p>
+
+  <h3>10. Children</h3>
+  <p>[Owner to decide, with the age set in the Terms: for example, accounts are for people aged 18 or over, or younger users only with a parent's, guardian's or school's permission.]</p>
+
+  <h3>11. Security</h3>
+  <p>Connections to our server are encrypted, sign-in uses single-use links instead of passwords, and each account can reach only its own private data. No system is perfectly secure; if a breach affects you, we will tell you as the law requires.</p>
+
+  <h3>12. Changes</h3>
+  <p>When this notice changes, the app shows the new version and asks you to agree again. The version you agreed to is shown in Your account.</p>
+</section>
+</template>
 
 <div id="map"></div>
 
@@ -3703,29 +3871,135 @@ function wireSearch() {
 const SUN='<circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>';
 const MOON='<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>';
 
+/* APPEARANCE: System, Light or Dark, the way a desktop app offers it.
+
+   The preference ("system" | "light" | "dark") is kept in gv.theme, the same
+   key the old two-way toggle used, so a reader who had picked light or dark
+   keeps that choice. No key means System. System follows Windows through
+   prefers-color-scheme and keeps following it live: switch Windows to dark
+   while the app is open and the app turns dark too, with no restart.
+
+   The old toggle was there all along (the sun or moon at the top right), but
+   it was an unlabelled icon with two states. Once clicked, it stopped
+   following Windows for good, with no way back short of clearing storage. */
+const GV_THEME_MQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+const AUTO='<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M12 7.5a3 3 0 0 0 0 6z" fill="currentColor"/>';
+
+function gvThemePref(){
+  let p=null; try{ p=localStorage.getItem("gv.theme"); }catch(e){}
+  return (p==="light"||p==="dark") ? p : "system";
+}
+function gvThemeResolved(pref){
+  pref = pref || gvThemePref();
+  if (pref==="light"||pref==="dark") return pref;
+  return (GV_THEME_MQ && GV_THEME_MQ.matches) ? "dark" : "light";
+}
 function applyTheme(mode,remember){
   document.documentElement.setAttribute("data-theme",mode);
-  const ic=$("#themeIcon");
-  if(ic) ic.innerHTML = mode==="dark" ? MOON : SUN;
-  const btn=$("#themeBtn");
-  if(btn) btn.title = mode==="dark" ? "Switch to light" : "Switch to dark";
   if(remember){ try{ localStorage.setItem("gv.theme",mode); }catch(e){} }
+  gvPaintAppearance();
 }
+/* Set the preference and paint it. "system" removes the stored key. */
+function gvSetAppearance(pref){
+  if (pref!=="light" && pref!=="dark") pref="system";
+  try{ if(pref==="system") localStorage.removeItem("gv.theme"); else localStorage.setItem("gv.theme",pref); }catch(e){}
+  document.documentElement.setAttribute("data-theme",gvThemeResolved(pref));
+  gvPaintAppearance();
+  try{ document.dispatchEvent(new CustomEvent("gv:appearance",{detail:{pref,theme:gvThemeResolved(pref)}})); }catch(e){}
+}
+/* Every control that shows the choice reads it from here, so the toolbar
+   menu, the ··· menu and Your account never disagree. */
+function gvPaintAppearance(){
+  const pref=gvThemePref(), dark=document.documentElement.getAttribute("data-theme")==="dark";
+  const ic=document.getElementById("themeIcon");
+  if(ic) ic.innerHTML = pref==="system" ? AUTO : (dark ? MOON : SUN);
+  const btn=document.getElementById("themeBtn");
+  if(btn){
+    const word = pref==="system" ? "System ("+(dark?"dark":"light")+")" : (pref==="dark"?"Dark":"Light");
+    btn.title = "Appearance: "+word;
+    btn.setAttribute("aria-label","Appearance: "+word);
+  }
+  document.querySelectorAll("[data-gv-appear]").forEach(b=>{
+    const on=b.getAttribute("data-gv-appear")===pref;
+    b.classList.toggle("on",on);
+    b.setAttribute(b.getAttribute("role")==="menuitemradio"?"aria-checked":"aria-pressed",String(on));
+  });
+  document.querySelectorAll("[data-gv-appear-now]").forEach(s=>{
+    s.textContent = pref==="system" ? "Following Windows, "+(dark?"dark":"light")+" right now." : "";
+  });
+}
+/* The three-way control as markup, for the ··· menu and Your account. */
+function gvAppearanceSeg(){
+  const o=[["system","System",AUTO],["light","Light",SUN],["dark","Dark",MOON]];
+  return '<div class="gv-appear" role="group" aria-label="Appearance">'+
+    o.map(([k,l,ic])=>'<button type="button" data-gv-appear="'+k+'" aria-pressed="false">'+
+      '<svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">'+ic+'</svg>'+l+'</button>').join("")+
+    '</div>';
+}
+/* One delegated handler for every copy of the control, wherever it is drawn.
+   Capture phase, because the ··· menu's items stop propagation. */
+document.addEventListener("click",e=>{
+  const b=e.target && e.target.closest && e.target.closest("[data-gv-appear]");
+  if(!b) return;
+  gvSetAppearance(b.getAttribute("data-gv-appear"));
+  const pop=document.getElementById("gvAppearPop");
+  if(pop && pop.contains(b)) setTimeout(()=>gvAppearPop(false),120);
+},true);
+
+/* The toolbar button opens a small menu with the three choices, instead of
+   flipping between two states with no label. */
+function gvAppearPop(show){
+  const btn=document.getElementById("themeBtn");
+  let pop=document.getElementById("gvAppearPop");
+  if(show===undefined) show=!pop;
+  if(!show){ if(pop) pop.remove(); if(btn) btn.setAttribute("aria-expanded","false"); return; }
+  if(pop) return;
+  pop=document.createElement("div");
+  pop.id="gvAppearPop"; pop.className="gv-appearpop glass"; pop.setAttribute("role","menu");
+  pop.setAttribute("aria-label","Appearance");
+  const o=[["system","System","Follow the Windows setting",AUTO],["light","Light","",SUN],["dark","Dark","",MOON]];
+  pop.innerHTML='<div class="gv-appearpop-h">Appearance</div>'+
+    o.map(([k,l,s,ic])=>'<button type="button" role="menuitemradio" aria-checked="false" data-gv-appear="'+k+'">'+
+      '<svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">'+ic+'</svg>'+
+      '<span>'+l+(s?'<i>'+s+'</i>':'')+'</span>'+
+      '<svg class="gv-appearpop-tick" viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></button>').join("")+
+    '<p class="gv-appearpop-now" data-gv-appear-now></p>';
+  document.body.appendChild(pop);
+  const r=btn.getBoundingClientRect();
+  pop.style.top=(r.bottom+8)+"px";
+  pop.style.right=Math.max(8,innerWidth-r.right)+"px";
+  btn.setAttribute("aria-expanded","true");
+  gvPaintAppearance();
+  const cur=pop.querySelector(".on")||pop.querySelector("button");
+  if(cur) cur.focus();
+}
+document.addEventListener("click",e=>{
+  const pop=document.getElementById("gvAppearPop");
+  if(pop && !pop.contains(e.target) && !(e.target.closest && e.target.closest("#themeBtn"))) gvAppearPop(false);
+});
+document.addEventListener("keydown",e=>{
+  const pop=document.getElementById("gvAppearPop");
+  if(!pop) return;
+  if(e.key==="Escape"){ gvAppearPop(false); const b=document.getElementById("themeBtn"); if(b) b.focus(); }
+  else if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+    const items=[...pop.querySelectorAll("button")], i=items.indexOf(document.activeElement);
+    const n=items[(i+(e.key==="ArrowDown"?1:items.length-1))%items.length];
+    if(n){ e.preventDefault(); n.focus(); }
+  }
+});
 
 function initTheme(){
-  let saved=null;
-  try{ saved=localStorage.getItem("gv.theme"); }catch(e){}
-  if(saved==="dark"||saved==="light"){ applyTheme(saved,false); return; }
-  // No stored choice: follow the operating system, and keep following it
-  // until the reader states a preference of their own.
-  const mq=window.matchMedia("(prefers-color-scheme: dark)");
-  applyTheme(mq.matches?"dark":"light",false);
-  const onChange=e=>{
-    let cur=null; try{ cur=localStorage.getItem("gv.theme"); }catch(err){}
-    if(!cur) applyTheme(e.matches?"dark":"light",false);
-  };
-  if(mq.addEventListener) mq.addEventListener("change",onChange);
-  else if(mq.addListener) mq.addListener(onChange);
+  document.documentElement.setAttribute("data-theme",gvThemeResolved());
+  gvPaintAppearance();
+  // Keep following Windows while the preference is System. The preference is
+  // read on every change, not once, so a choice made later is respected.
+  const onChange=()=>{ if(gvThemePref()==="system"){ document.documentElement.setAttribute("data-theme",gvThemeResolved("system")); gvPaintAppearance(); } };
+  if(GV_THEME_MQ){
+    if(GV_THEME_MQ.addEventListener) GV_THEME_MQ.addEventListener("change",onChange);
+    else if(GV_THEME_MQ.addListener) GV_THEME_MQ.addListener(onChange);
+  }
+  // Changed in another window of the app, or another tab of the web build.
+  window.addEventListener("storage",e=>{ if(e.key==="gv.theme"||e.key===null){ document.documentElement.setAttribute("data-theme",gvThemeResolved()); gvPaintAppearance(); } });
 }
 
 /* ---------- wiring ---------- */
@@ -3946,10 +4220,8 @@ window.addEventListener("DOMContentLoaded",()=>{
     _panel.classList.remove("rail");
     if (window.gvwFitSoon) gvwFitSoon();
   });
-  $("#themeBtn").onclick=()=>{
-    const dark=document.documentElement.getAttribute("data-theme")!=="dark";
-    applyTheme(dark?"dark":"light",true);
-  };
+  $("#themeBtn").onclick=e=>{ e.stopPropagation(); gvAppearPop(); };
+  $("#themeBtn").setAttribute("aria-haspopup","menu");
 });
 </script>
 
@@ -4042,6 +4314,14 @@ window.addEventListener("DOMContentLoaded",()=>{
   font:600 12.5px 'Manrope',sans-serif; padding:9px 10px; border-radius:9px; cursor:pointer; text-align:left; }
 .gv-moremenu button:hover,.gv-moremenu button:focus-visible{ background:var(--bg2); }
 .gv-moremenu svg{ flex:none; color:var(--ink-soft); }
+.gv-moremenu .gv-moresep{ height:1px; background:var(--line); margin:4px 6px; }
+.gv-moremenu .gv-morelab{ font:800 10px 'Manrope',sans-serif; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--ink-soft); padding:6px 10px 5px; }
+.gv-moremenu .gv-appear{ margin:0 6px 4px; }
+.gv-moremenu .gv-appear button{ justify-content:center; gap:5px; padding:6px 4px; font:700 11.5px 'Manrope',sans-serif; color:var(--ink-soft); }
+.gv-moremenu .gv-appear button:hover{ background:transparent; color:var(--ink); }
+.gv-moremenu .gv-appear button.on{ background:var(--card-solid); color:var(--ink); }
+.gv-moremenu .gv-appear button.on svg{ color:var(--brand); }
 .gv-eyebrow{
   font:800 10.5px/1 'Manrope',sans-serif; letter-spacing:.14em;
   text-transform:uppercase; color:var(--brand-dk);
@@ -4109,6 +4389,10 @@ window.addEventListener("DOMContentLoaded",()=>{
 .gvf-dot.big{width:14px;height:14px}.gvf-dot.big.on{animation:gvfPulse 2s infinite}
 @keyframes gvfPulse{0%{box-shadow:0 0 0 0 rgba(62,207,142,.55)}70%{box-shadow:0 0 0 9px rgba(62,207,142,0)}100%{box-shadow:0 0 0 0 rgba(62,207,142,0)}}
 @media (prefers-reduced-motion:reduce){.gvf-dot.big.on{animation:none}}
+.gvf-cmp{width:100%;border-collapse:collapse;font-size:12px}
+.gvf-cmp th{text-align:left;font-size:11px;color:var(--ink-soft);font-weight:600;padding:4px 6px;border-bottom:1px solid var(--line,rgba(127,127,127,.25))}
+.gvf-cmp td{padding:6px;vertical-align:top;border-bottom:1px solid var(--line,rgba(127,127,127,.15))}
+.gvf-cmp .gv-src{font-size:10.5px;margin:0}
 .gvf-pill{font-size:10.5px;padding:2px 8px;border-radius:99px;background:rgba(62,207,142,.2);color:#3ecf8e;font-weight:600}
 .gvf-pill.off{background:rgba(229,83,75,.16);color:#f0857e}
 .gvf-mods2{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin-top:10px}
@@ -4578,6 +4862,96 @@ textarea.gva-in{ min-height:74px; resize:vertical; font-size:14px; }
 .gva-ok:hover{ background:#0c8a5f; }
 .gva-no{ background:transparent; color:var(--ink-soft,#9fb3aa);
   border:1px solid var(--line,#22322c)!important; }
+
+
+/* DARK MODE, the parts the tokens did not reach. Found by walking every
+   visible text element in each panel and measuring its contrast. */
+/* Leaflet's own furniture: the attribution strip and the plain tooltips
+   were white boxes on a dark app. Map markers are left as they are: they sit
+   on imagery, not on the app, and read the same in both themes. */
+[data-theme="dark"] .leaflet-container .leaflet-control-attribution{ background:rgba(10,21,18,.78); color:#9fc2b8; }
+[data-theme="dark"] .leaflet-container .leaflet-control-attribution a{ color:#5fd6a8; }
+[data-theme="dark"] .leaflet-tooltip:not(.gv-htip):not(.gvf-lbl){ background:#12201c; color:#e6f2ee; border-color:#2a4038;
+  box-shadow:0 6px 18px -6px rgba(0,0,0,.6); }
+[data-theme="dark"] .leaflet-tooltip-top:not(.gv-htip):not(.gvf-lbl):before{ border-top-color:#12201c; }
+[data-theme="dark"] .leaflet-tooltip-bottom:not(.gv-htip):not(.gvf-lbl):before{ border-bottom-color:#12201c; }
+[data-theme="dark"] .leaflet-tooltip-left:not(.gv-htip):not(.gvf-lbl):before{ border-left-color:#12201c; }
+[data-theme="dark"] .leaflet-tooltip-right:not(.gv-htip):not(.gvf-lbl):before{ border-right-color:#12201c; }
+[data-theme="dark"] .leaflet-popup-content-wrapper,[data-theme="dark"] .leaflet-popup-tip{ background:#12201c; color:#e6f2ee; }
+[data-theme="dark"] .leaflet-container a.leaflet-popup-close-button{ color:#9fc2b8; }
+/* The 3D builder keeps its daylight sky in both themes (it is a scene, not
+   chrome), so its translucent dark panels turned a muddy grey over it with
+   soft grey text at 3.5:1. In dark mode they are made nearly opaque. */
+[data-theme="dark"] #gv3d .glass{ background:rgba(13,25,21,.93); }
+[data-theme="dark"] .gv3d-hudcost b{ color:#3fd69e; }
+/* White on the bright brand green measured 2.5:1. The selected tab uses the
+   deeper --brand-solid that exists for exactly this (5.35:1). */
+.gv-tabs button.on{ background:var(--brand-solid); }
+
+/* The Terms of Use and Privacy Notice card (gvTerms). Themed through the
+   page's own tokens, so it is light or dark with the rest of the app. */
+#gvTerms{ position:fixed; inset:0; z-index:99990; display:grid; place-items:center; padding:20px;
+  background:rgba(4,12,10,.62); -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px);
+  font-family:'Manrope',system-ui,sans-serif; color:var(--ink); }
+/* On a first run it waits for the opening mark to finish (1.25 s + .45 s)
+   rather than cutting across it; it blocks clicks from the first moment. */
+#gvTerms.gvt-gate{ animation:gvtIn .35s ease 1.5s both; }
+#gvTerms.gvt-view{ animation:gvtIn .2s ease both; z-index:6300; }
+#gvTerms.gvt-out{ opacity:0; transition:opacity .2s ease; }
+@keyframes gvtIn{ from{ opacity:0 } to{ opacity:1 } }
+@media (prefers-reduced-motion:reduce){ #gvTerms{ animation-duration:.01ms!important; } }
+.gvt-card{ width:min(680px,100%); max-height:calc(100vh - 40px); display:flex; flex-direction:column;
+  background:var(--card-solid); border:1px solid var(--line); border-radius:20px; padding:22px 24px 18px;
+  box-shadow:0 30px 80px -24px rgba(0,0,0,.6); }
+.gvt-top{ display:flex; gap:14px; align-items:flex-start; position:relative; }
+.gvt-logo{ width:44px; height:44px; flex:none; }
+.gvt-top h2{ margin:0; font:800 21px/1.2 'Sora',sans-serif; letter-spacing:-.02em; }
+.gvt-lede{ margin:4px 0 0; font-size:14px; color:var(--ink-soft); padding-right:30px; }
+.gvt-x{ position:absolute; top:-4px; right:-6px; width:32px; height:32px; border-radius:10px; border:0;
+  background:var(--bg2); color:var(--ink); display:grid; place-items:center; }
+.gvt-tabs{ display:flex; gap:4px; align-items:center; margin:16px 0 0; border-bottom:1px solid var(--line); }
+.gvt-tabs button{ border:0; background:transparent; color:var(--ink-soft); font:700 13px 'Manrope',sans-serif;
+  padding:9px 12px; border-bottom:2px solid transparent; margin-bottom:-1px; }
+.gvt-tabs button[aria-selected="true"]{ color:var(--ink); border-bottom-color:var(--brand); }
+.gvt-tabs button:hover{ color:var(--ink); }
+.gvt-tabs button:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:6px; }
+.gvt-ver{ margin-left:auto; font:800 10px 'Manrope',sans-serif; letter-spacing:.08em; text-transform:uppercase;
+  color:#9a5b00; background:rgba(245,166,35,.16); border:1px solid rgba(245,166,35,.45);
+  padding:3px 8px; border-radius:999px; white-space:nowrap; }
+[data-theme="dark"] .gvt-ver{ color:#f5c46a; }
+.gvt-body{ flex:1 1 auto; min-height:120px; max-height:44vh; overflow:auto; margin:0 -6px; padding:12px 6px 6px;
+  font-size:13.5px; line-height:1.6; }
+.gvt-body:focus-visible{ outline:2px solid var(--brand-solid); outline-offset:-2px; border-radius:8px; }
+.gvt-doc h2{ font:800 17px/1.3 'Sora',sans-serif; margin:6px 0 2px; }
+.gvt-doc h3{ font:800 13.5px/1.3 'Manrope',sans-serif; margin:16px 0 4px; }
+.gvt-doc p{ margin:0 0 8px; }
+.gvt-doc ul{ margin:0 0 8px; padding-left:20px; }
+.gvt-doc li{ margin:0 0 5px; }
+.gvt-doc a, .gvt-links a{ color:var(--brand-solid); font-weight:700; }
+[data-theme="dark"] .gvt-doc a, [data-theme="dark"] .gvt-links a{ color:#5fd6a8; }
+.gvt-doc-summary ul{ list-style:none; padding:0; }
+.gvt-doc-summary li{ position:relative; padding:8px 10px 8px 34px; margin:0 0 6px; border-radius:12px;
+  background:var(--bg2); border:1px solid var(--line); }
+.gvt-doc-summary li:before{ content:""; position:absolute; left:12px; top:14px; width:12px; height:7px;
+  border-left:2.5px solid var(--brand); border-bottom:2.5px solid var(--brand); transform:rotate(-45deg); }
+.gvt-meta{ font-size:12px; color:var(--ink-soft); }
+.gvt-draft{ font-size:12px; font-weight:700; color:#8a5200; background:rgba(245,166,35,.13);
+  border:1px solid rgba(245,166,35,.4); border-radius:10px; padding:8px 10px; }
+[data-theme="dark"] .gvt-draft{ color:#f5c46a; }
+.gvt-links{ margin:10px 0 0; font-size:12px; color:var(--ink-soft); }
+.gvt-check{ display:flex; gap:10px; align-items:flex-start; margin:14px 0 0; padding:11px 12px; border-radius:12px;
+  background:var(--bg2); border:1px solid var(--line); font-size:13.5px; cursor:pointer; }
+.gvt-check input{ width:18px; height:18px; margin:1px 0 0; accent-color:var(--brand-solid); flex:none; cursor:pointer; }
+.gvt-acts{ display:flex; gap:10px; justify-content:flex-end; margin-top:14px; }
+.gvt-acts button{ font:700 14px 'Manrope',sans-serif; border-radius:12px; padding:11px 18px; border:0; }
+.gvt-ok{ background:var(--brand-solid); color:#fff; min-width:120px; }
+.gvt-ok:hover:not([disabled]){ filter:brightness(1.08); }
+.gvt-ok[disabled]{ opacity:.45; cursor:not-allowed; }
+.gvt-no{ background:transparent; color:var(--ink-soft); border:1px solid var(--line)!important; }
+.gvt-no:hover{ color:var(--ink); }
+.gvt-acts button:focus-visible{ outline:2px solid var(--brand); outline-offset:2px; }
+.gvt-fine{ margin:10px 0 0; font-size:11.5px; color:var(--ink-soft); text-align:right; }
+@media (max-height:640px){ .gvt-body{ max-height:34vh; } .gvt-card{ padding:16px 18px 14px; } }
 
 /* The managed edition's sign-in gate. Same furniture as the revoked screen
    so the two read as one family, but this one is an invitation rather than
@@ -8077,8 +8451,10 @@ async function gvuProfile() {
         <button class="gv-btn gv-btn-ghost" id="gvpRedo">Redo setup questions</button>
         <button class="gv-btn gv-btn-primary" id="gvpSave">Save</button>
       </div>
+      ${gvTermsAccountBlock()}
       <button class="gv-skip" id="gvpOut">Sign out</button>
     </div>`);
+  gvPaintAppearance();
 
   gvuRenderQueueBadge();
   try { GV.field.accountBlock(document.getElementById("gvpKit")); GV.field.checkKit(true); } catch (e) {}
@@ -8454,7 +8830,9 @@ function openAccountSheet() {
     <button class="gv-btn gv-btn-ghost" id="gvExportAll" style="width:100%;margin-top:14px">Export all designs (.json)</button>
     <button class="gv-btn gv-btn-ghost" id="gvImport" style="width:100%;margin-top:8px">Import designs</button>
     <button class="gv-btn gv-btn-danger" id="gvOut" style="width:100%;margin-top:14px">Sign out</button>
-    <p class="gv-fine">${u.local ? "Exporting is the only backup — clearing this browser's site data deletes your designs." : "Your designs sync to your account."}</p>`);
+    <p class="gv-fine">${u.local ? "Exporting is the only backup — clearing this browser's site data deletes your designs." : "Your designs sync to your account."}</p>
+    ${window.gvTermsAccountBlock ? gvTermsAccountBlock() : ""}`);
+  if (window.gvPaintAppearance) gvPaintAppearance();
 
   $("#gvOut").onclick = () => { GV.auth.signOut(); closeSheet(); };
   $("#gvExportAll").onclick = () => download("greenvision-designs.json", JSON.stringify(mine, null, 2));
@@ -13156,6 +13534,10 @@ function buildShell() {
             <button role="menuitem" id="gvDockHome"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>Back to the start screen</button>
             <button role="menuitem" id="gvDockHelp"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Email support</button>
             <button role="menuitem" id="gvLayoutReset"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/></svg>Reset panel sizes and places</button>
+            <button role="menuitem" id="gvDockTerms"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>Terms and privacy</button>
+            <div class="gv-moresep" role="separator"></div>
+            <div class="gv-morelab">Appearance</div>
+            ${gvAppearanceSeg()}
           </div>
         </div>
         <button class="gv-dockclose" id="gvDockRail" title="Collapse to a strip" aria-label="Collapse panel">
@@ -13207,6 +13589,9 @@ function buildShell() {
 
   const dhelp = $("#gvDockHelp");
   if (dhelp) dhelp.onclick = e => { e.stopPropagation(); gvEmailSupport(); };
+  const dterms = $("#gvDockTerms");
+  if (dterms) dterms.onclick = e => { e.stopPropagation(); if (window.gvTerms) gvTerms.show(); };
+  if (window.gvPaintAppearance) gvPaintAppearance();
   gvlSidebarResize($("#gvDock"), "left", "--gv-dock-w", "dock");
   gvlSidebarResize($("#panel"), "right", "--gv-panel-w", "panel");
   // ...and let them leave their edge entirely. Dragging by the header floats
@@ -13482,6 +13867,182 @@ function gvAppVersion() {
   catch (e) { return ""; }
 }
 
+/* ---------- Terms of Use and Privacy Notice: agreement on first launch ----------
+
+   Desktop app only. Shown before anything else that the first run brings up
+   (the welcome, what's new, the walkthrough), because those come after the
+   reader has agreed, not before. It blocks the app, but it is a card on top
+   of the start screen, not a wall: a summary first, the full text a click
+   away, and a Decline that does what it says and closes the app.
+
+   What is stored: gv.terms.accepted = { v, at }. A new GV_TERMS_VERSION
+   brings the screen back on the next start, with a line saying the terms
+   changed. The text lives in <template id="gvTermsDoc"> in the markup.
+
+   Stacked at 99990: above the studio, sheets and the boot splash (9999),
+   below the withdrawn-build (99999) and revoked (100000) screens, which
+   must stay final. */
+const GV_TERMS_VERSION = "2026-12-10";
+const GV_TERMS_URLS = {
+  terms: "https://rkthegoat837.github.io/green-vision-releases/terms.html",
+  privacy: "https://rkthegoat837.github.io/green-vision-releases/privacy.html"
+};
+
+window.gvTerms = (function () {
+  const isDesktop = () => !!window.__GV_DESKTOP__;
+  const record = () => { const r = gvFlagGet("terms.accepted", null); return (r && typeof r === "object") ? r : null; };
+  const accepted = () => { const r = record(); return !!(r && r.v === GV_TERMS_VERSION); };
+  let waiters = [];
+
+  function docHTML(which) {
+    const t = document.getElementById("gvTermsDoc");
+    const sec = t && t.content.querySelector('[data-doc="' + which + '"]');
+    if (!sec) return "";
+    const c = sec.cloneNode(true);
+    c.querySelectorAll("[data-terms-version]").forEach(s => { s.textContent = GV_TERMS_VERSION; });
+    // Links open in the browser, never inside the app window.
+    c.querySelectorAll("a[href^='http']").forEach(a => { a.target = "_blank"; a.rel = "noopener"; });
+    return c.innerHTML;
+  }
+  function when(at) {
+    try { return new Date(at).toLocaleString(undefined, { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit" }); }
+    catch (e) { return String(at); }
+  }
+
+  /* mode "gate": must agree or decline. mode "view": read again, Close only. */
+  function render(mode) {
+    let el = document.getElementById("gvTerms");
+    if (el) return el;
+    const prev = record();
+    const updated = mode === "gate" && prev && prev.v && prev.v !== GV_TERMS_VERSION;
+    el = document.createElement("div");
+    el.id = "gvTerms";
+    el.className = mode === "gate" ? "gvt-gate" : "gvt-view";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.setAttribute("aria-labelledby", "gvtH");
+    el.innerHTML =
+      '<div class="gvt-card">' +
+        '<div class="gvt-top">' +
+          '<svg class="gvt-logo" viewBox="0 0 48 48" fill="none" aria-hidden="true"><circle cx="24" cy="24" r="22" fill="url(#gvtG)"/>' +
+            '<path d="M24 9C17 11 13 17 13 24c0 7 7 12.5 11 16c4-3.5 11-9 11-16 0-7-4-13-11-15z" fill="#fff"/>' +
+            '<path d="M24 15v18M24 20l-5-3M24 24l5-3M24 28l-5-3" stroke="#0e9f6e" stroke-width="2" stroke-linecap="round"/>' +
+            '<defs><linearGradient id="gvtG" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="48" y2="48"><stop stop-color="#12b981"/><stop offset="1" stop-color="#2f7ef0"/></linearGradient></defs></svg>' +
+          '<div><h2 id="gvtH">' + (mode === "view" ? "Terms and privacy" : updated ? "We have updated our terms" : "Welcome to Green Vision") + '</h2>' +
+          '<p class="gvt-lede">' + (mode === "view"
+              ? (prev && prev.at ? "You agreed to version " + esc(prev.v || "") + " on " + esc(when(prev.at)) + "." : "The terms that apply to Green Vision.")
+              : updated ? "Please read what changed and agree to the new version to carry on."
+              : "Before you start, please read and agree to our Terms of Use and Privacy Notice.") + '</p></div>' +
+          (mode === "view" ? '<button class="gvt-x" type="button" id="gvtClose" aria-label="Close">' +
+            '<svg viewBox="0 0 24 24" width="16" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 6l12 12M18 6L6 18"/></svg></button>' : '') +
+        '</div>' +
+        '<div class="gvt-tabs" role="tablist">' +
+          '<button role="tab" type="button" data-gvt="summary" aria-selected="true">In short</button>' +
+          '<button role="tab" type="button" data-gvt="terms" aria-selected="false">Terms of Use</button>' +
+          '<button role="tab" type="button" data-gvt="privacy" aria-selected="false">Privacy Notice</button>' +
+          '<span class="gvt-ver" title="Version ' + esc(GV_TERMS_VERSION) + '">Draft &middot; ' + esc(GV_TERMS_VERSION) + '</span>' +
+        '</div>' +
+        '<div class="gvt-body" id="gvtBody" role="tabpanel" tabindex="0"></div>' +
+        '<p class="gvt-links">Also on the web: <a href="' + GV_TERMS_URLS.terms + '" target="_blank" rel="noopener">Terms of Use</a> &middot; ' +
+          '<a href="' + GV_TERMS_URLS.privacy + '" target="_blank" rel="noopener">Privacy Notice</a></p>' +
+        (mode === "gate"
+          ? '<label class="gvt-check"><input type="checkbox" id="gvtTick"> <span>I have read and agree to the <b>Terms of Use</b> and the <b>Privacy Notice</b>.</span></label>' +
+            '<div class="gvt-acts">' +
+              '<button class="gvt-no" type="button" id="gvtDecline">Decline and close</button>' +
+              '<button class="gvt-ok" type="button" id="gvtAgree" disabled>I agree</button>' +
+            '</div>' +
+            '<p class="gvt-fine" id="gvtFine">Green Vision cannot be used without agreeing. Decline closes the app; nothing is sent anywhere.</p>'
+          : '<div class="gvt-acts"><button class="gvt-ok" type="button" id="gvtDone">Close</button></div>') +
+      '</div>';
+    document.body.appendChild(el);
+
+    const body = el.querySelector("#gvtBody");
+    const show = which => {
+      body.innerHTML = '<div class="gvt-doc gvt-doc-' + which + '">' + docHTML(which) + '</div>';
+      body.scrollTop = 0;
+      el.querySelectorAll("[data-gvt]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.gvt === which)));
+    };
+    el.querySelectorAll("[data-gvt]").forEach(b => b.addEventListener("click", () => show(b.dataset.gvt)));
+    show("summary");
+
+    if (mode === "gate") {
+      const tick = el.querySelector("#gvtTick"), agree = el.querySelector("#gvtAgree");
+      tick.addEventListener("change", () => { agree.disabled = !tick.checked; });
+      agree.addEventListener("click", () => {
+        if (!tick.checked) return;
+        gvFlagSet("terms.accepted", { v: GV_TERMS_VERSION, at: new Date().toISOString() });
+        el.classList.add("gvt-out");
+        setTimeout(() => { el.remove(); const w = waiters; waiters = []; w.forEach(f => { try { f(); } catch (e) {} }); }, 220);
+      });
+      el.querySelector("#gvtDecline").addEventListener("click", () => {
+        const D = window.__GV_DESKTOP__;
+        el.querySelector("#gvtFine").textContent = "Closing Green Vision…";
+        el.querySelectorAll("button,input").forEach(b => { b.disabled = true; });
+        try { if (D && D.quit) D.quit(); else window.close(); } catch (e) { window.close(); }
+      });
+      setTimeout(() => { try { tick.focus({ preventScroll: true }); } catch (e) {} }, 60);
+    } else {
+      const close = () => el.remove();
+      el.querySelector("#gvtClose").addEventListener("click", close);
+      el.querySelector("#gvtDone").addEventListener("click", close);
+      el.addEventListener("click", e => { if (e.target === el) close(); });
+      setTimeout(() => { try { el.querySelector("#gvtDone").focus(); } catch (e) {} }, 60);
+    }
+
+    /* Keyboard: Tab stays inside the card, and Escape closes only the
+       read-again view. Agreeing must be a deliberate act. */
+    el.addEventListener("keydown", e => {
+      if (e.key === "Escape") { e.stopPropagation(); if (mode === "view") el.remove(); return; }
+      if (e.key !== "Tab") return;
+      const f = [...el.querySelectorAll("button:not([disabled]),input:not([disabled]),a[href],[tabindex='0']")].filter(x => x.offsetParent);
+      if (!f.length) return;
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); }
+    });
+    return el;
+  }
+
+  /* Resolves once the current version has been agreed to: at once if it
+     already has been, or on the web edition, which has no installed copy to
+     close and is covered by the website's own pages. */
+  function gate() {
+    if (!isDesktop() || accepted()) return Promise.resolve(true);
+    return new Promise(res => { waiters.push(res); render("gate"); });
+  }
+  function show() {
+    const ex = document.getElementById("gvTerms");
+    if (ex) return;
+    render("view");
+  }
+  return { gate, show, accepted, record, version: GV_TERMS_VERSION, urls: GV_TERMS_URLS,
+           pending: () => !!document.querySelector("#gvTerms.gvt-gate") };
+})();
+
+/* A line for Your account: which version was agreed to and when, with the
+   way to read it again. */
+function gvTermsAccountBlock() {
+  const r = gvTerms.record();
+  const t = r && r.at ? new Date(r.at) : null;
+  const d = t && !isNaN(t) ? t.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "";
+  return '<h5 class="gv-h5">Terms and privacy</h5>' +
+    '<p class="gv-fine">' + (r && r.v
+      ? "You agreed to the Terms of Use and Privacy Notice (version " + esc(r.v) + ")" + (d ? " on " + esc(d) : "") + "."
+      : "The Terms of Use and Privacy Notice that apply to Green Vision.") + ' ' +
+    '<a href="#" data-gv-terms-open>Read them again</a> &middot; ' +
+    '<a href="' + gvTerms.urls.terms + '" target="_blank" rel="noopener">Terms on the web</a> &middot; ' +
+    '<a href="' + gvTerms.urls.privacy + '" target="_blank" rel="noopener">Privacy on the web</a></p>' +
+    '<h5 class="gv-h5">Appearance</h5>' + gvAppearanceSeg() +
+    '<p class="gv-fine" data-gv-appear-now></p>';
+}
+window.gvTermsAccountBlock = gvTermsAccountBlock;
+document.addEventListener("click", e => {
+  const a = e.target && e.target.closest && e.target.closest("[data-gv-terms-open]");
+  if (!a) return;
+  e.preventDefault();
+  gvTerms.show();
+});
+
 /* WHAT HAPPENS ON THE FIRST OPEN, AND WHAT HAPPENS AFTER AN UPDATE
 
    Three outcomes, and never more than one of them at a time:
@@ -13515,8 +14076,16 @@ function gvAppVersion() {
       if (v && !gvFlagGet("news.studiotabs", false)) setTimeout(gvStudioTabsNews, 700);
     } catch (e) {}
   };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", open);
-  else open();
+  /* The terms come first. gate() resolves at once when the current version
+     was already agreed to, so a returning reader sees exactly what they saw
+     before; on a first run, the welcome waits until "I agree". */
+  const go = () => {
+    let g;
+    try { g = window.gvTerms ? gvTerms.gate() : null; } catch (e) { g = null; }
+    if (g && g.then) g.then(open, open); else open();
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", go);
+  else go();
 })();
 
 /* The hidden way back in, for a demo or for somebody who closed it too
@@ -13538,7 +14107,7 @@ window.gvIntro = {
   whatsNew: (v, from) => gvWhatsNew(v || gvAppVersion() || "this build",
                                     from === undefined ? gvFlagGet("version.seen", "") : from),
   reset() {
-    ["welcome.v1", "version.seen", "news.studiotabs"].forEach(k => { try { localStorage.removeItem("gv." + k); } catch (e) {} });
+    ["welcome.v1", "version.seen", "news.studiotabs", "terms.accepted"].forEach(k => { try { localStorage.removeItem("gv." + k); } catch (e) {} });
     try { localStorage.removeItem("gv.tourDone"); } catch (e) {}
     return "welcome, what's new and the walkthrough all forgotten";
   }
@@ -14357,6 +14926,18 @@ GV.field = (() => {
         if (m.ssid && wm[m.hub] !== m.ssid) { wm[m.hub] = m.ssid; store.set(sk("hubwifi"), wm); }
         F.lostWifi = m.wifi === "off" && wm[m.hub] ? wm[m.hub] : null;
       }
+      /* A Hub with no account key never uploads, so on another Wi-Fi this
+         app would have nothing to show for it. Link it to the signed-in
+         account as soon as it is on USB, once per session; also when the
+         account's own list does not have it (a key from another account or
+         an old registration). */
+      if (src === "usb" && m.hub && m.hub !== "hub-000000" && unlocked() && !(F.autoReg || {})[m.hub]) {
+        const listed = F.cloudAt && F.cloudHubs && F.cloudHubs[m.hub];
+        if (m.key === false || (F.cloudAt && !listed)) {
+          (F.autoReg = F.autoReg || {})[m.hub] = 1;
+          setTimeout(() => registerHub(true), 800);
+        }
+      }
       if (m.nvs_fixed && src === "usb") note("The Hub found its settings memory full or damaged and repaired it; its Wi-Fi and account settings were kept.");
       /* Catch up. Hub firmware 1.2.1+ keeps every reading on its own flash
          (Wi-Fi or not), numbered; ask for whatever this app has not seen. */
@@ -14615,7 +15196,7 @@ GV.field = (() => {
     }).join("");
   }
 
-  async function registerHub() {
+  async function registerHub(auto) {
     if (!unlocked()) { note("Sign in and activate your field kit first: the Hub is registered to your account"); return; }
     if (!F.hub) { note("Connect the Hub first"); return; }
     const r = await kitApi("/field/devices", { method: "POST", body: { hub: F.hub.hub, fw: F.hub.fw } });
@@ -14624,7 +15205,9 @@ GV.field = (() => {
     // The key goes from the server straight to the Hub. It is not shown,
     // logged or kept in this app: the Hub is the only place it lives.
     const ok = await send({ cmd: "key", device: j.device, key: j.key, url: GVU.base.replace(/\/+$/, "") });
-    note(ok ? "Hub registered. It uploads once it is on Wi-Fi." : "Registered, but the key did not reach the Hub; press Register again.");
+    note(ok ? (auto ? "Hub " + F.hub.hub + " linked to your account: on any Wi-Fi with internet it now uploads, and this app follows it from anywhere."
+                    : "Hub registered. It uploads once it is on Wi-Fi.") : "Registered, but the key did not reach the Hub; press Register again.");
+    if (ok) setTimeout(() => { send({ cmd: "hello" }); pullCloud(true); }, 1500);
   }
 
   /* ---------- demo ---------- */
@@ -15064,6 +15647,139 @@ GV.field = (() => {
     return `<div class="gvf-addmod"><b>Add a ${esc(lbl)}</b><ol>${steps.map(t => `<li>${t}</li>`).join("")}</ol>` +
       `<button class="gv-mini" data-f="addmodclose">Done</button></div>`;
   }
+  /* ---------- Setup & test, over USB or the same Wi-Fi ----------
+     Firmware 1.2.5 takes "test" and "calib" on POST /api/cmd too, so the
+     Setup panel works with no cable while this computer is on the Hub's
+     Wi-Fi. Wi-Fi details, the account key and "forget" still need USB. */
+  function lanHubForSetup() {
+    const now = Date.now(), m = lanMap();
+    for (const h of Object.keys(m)) {
+      const t = m[h], host = t.manual || t.ip, d = LAN.dev && LAN.dev[h];
+      if (!host || !t.token || !(LAN.ok[h] && !LAN.err[h] && now - LAN.ok[h] < 90000)) continue;
+      return { hub: h, host, token: t.token, fw: d && d.j && d.j.fw || "" };
+    }
+    return null;
+  }
+  async function sendSetup(o) {
+    if (F.writer) return send(o);
+    if (location.protocol === "https:") { note("Setup needs the desktop app with the Hub on USB or on the same Wi-Fi"); return false; }
+    const L = lanHubForSetup();
+    if (!L) { note("Connect the Hub by USB, or put this computer on the same Wi-Fi as the Hub, then try again"); return false; }
+    if (L.fw && vlt(L.fw, "1.2.5")) { note("Setup over Wi-Fi needs Hub firmware 1.2.5. Connect it by USB, or update it (Flash firmware…)"); return false; }
+    try {
+      const ctl = new AbortController(); setTimeout(() => ctl.abort(), 6000);
+      const r = await fetch("http://" + L.host + "/api/cmd", { method: "POST", headers: { "X-GV-Token": L.token, "Content-Type": "application/json" },
+        body: JSON.stringify(o), signal: ctl.signal, cache: "no-store" });
+      if (r.status === 404) { note("This Hub's firmware cannot take setup over Wi-Fi; update it to 1.2.5 or use USB"); return false; }
+      if (!r.ok) { note("The Hub refused that over Wi-Fi (" + r.status + ")"); return false; }
+      note(o.cmd === "test" ? "Self-test sent to " + L.hub + " over Wi-Fi" : "Sent to " + L.hub + " over Wi-Fi");
+      return true;
+    } catch (e) { note("Could not reach the Hub over Wi-Fi: " + (e.name === "AbortError" ? "no answer" : e.message || e)); return false; }
+  }
+  function testHtml() {
+    const fw = (F.hub && F.hub.fw) || ((lanHubForSetup() || {}).fw) || "";
+    const old = fw && vlt(fw, "1.2.5");
+    const t = (what, label) => `<button class="gv-mini" data-f="hwtest" data-what="${what}"${old ? " disabled" : ""}>${label}</button>`;
+    return `<h3 style="margin-top:4px">Test the Hub</h3>` +
+      (old ? `<p class="gv-src">The self-test needs Hub firmware 1.2.5 (this Hub has ${esc(fw)}). Use Flash firmware… to update it.</p>` : "") +
+      `<div class="gv-briefbtns">${t("led", "Status light")}${t("lcd", "Screen")}${t("buzzer", "Buzzer")}${t("all", "Test everything")}</div>` +
+      `<p class="gv-src">What you should see, in about 4 seconds:</p><ul class="gv-src" style="margin:4px 0 8px 18px;padding:0">` +
+      `<li><b>Status light</b>: red, green, blue, white, yellow, cyan, then off. A colour missing means that leg's wire or 220 Ω resistor.</li>` +
+      `<li><b>Screen</b>: a title, then every box fully lit, then letters and numbers. A blank or blocky screen: turn the blue knob on its back; nothing at all: check SDA (GPIO21), SCL (GPIO22) and its 5 V.</li>` +
+      `<li><b>Buzzer</b>: three beeps. Silent: check the 2N2222 (GPIO27 → 4.7 kΩ → base) and that the buzzer's + goes to 5 V.</li></ul>`;
+  }
+
+  /* ---------- the kit against the open data ----------
+     For the kit's place, what the services this app uses report for the
+     same hour: Open-Meteo weather and soil (ECMWF/ICON models) and
+     Open-Meteo air quality (CAMS). The kit's newest real readings, matched
+     hour for hour, with the difference and whether they agree. Model data
+     is for a grid cell kilometres wide; the kit is one spot, so some gap is
+     expected and is the point of measuring. */
+  const CMP_TTL = 15 * 60000;
+  function cmpPlace(all) {
+    const loc = kitLoc(); if (loc) return loc;
+    const pm = posMap(); for (const d of Object.keys(all)) if (pm[d]) return pm[d];
+    return null;
+  }
+  async function cmpFetch(c) {
+    const k = c.lat.toFixed(3) + "," + c.lon.toFixed(3);
+    if (F.cmp && F.cmp.k === k && Date.now() - F.cmp.at < CMP_TTL) return;
+    if (F.cmpBusy) return; F.cmpBusy = true;
+    try {
+      const q = "latitude=" + c.lat.toFixed(4) + "&longitude=" + c.lon.toFixed(4) + "&past_days=2&forecast_days=1&timezone=GMT&timeformat=unixtime";
+      const [w, a] = await Promise.all([
+        getJSON("https://api.open-meteo.com/v1/forecast?" + q + "&hourly=temperature_2m,relative_humidity_2m,surface_pressure,shortwave_radiation,soil_temperature_0cm,soil_moisture_0_to_1cm,soil_moisture_1_to_3cm"),
+        getJSON("https://air-quality-api.open-meteo.com/v1/air-quality?" + q + "&hourly=pm2_5,pm10")]);
+      F.cmp = { k, at: Date.now(), w: w && w.hourly || null, a: a && a.hourly || null };
+    } catch (e) { F.cmp = { k, at: Date.now(), w: null, a: null }; }
+    F.cmpBusy = false; repaintSoon();
+  }
+  function cmpAt(h, key, ts) {
+    if (!h || !h.time || !h[key]) return null;
+    let best = -1, bd = 1e18;
+    for (let i = 0; i < h.time.length; i++) { const d = Math.abs(h.time[i] * 1000 - ts); if (d < bd && h[key][i] != null) { bd = d; best = i; } }
+    return best >= 0 && bd <= 90 * 60000 ? +h[key][best] : null;
+  }
+  function compareHtml(all) {
+    const c = cmpPlace(all);
+    const head = `<div class="section"><h3>Field kit vs open data</h3>`;
+    if (!c) return head + `<p class="gv-src">Set the kit's location (Setup) to compare its readings with the weather, soil and air-quality data this app uses.</p></div>`;
+    cmpFetch(c);
+    // Newest real reading of each measure, any device (demo data only if there is nothing else, and labelled).
+    const pick = (kind, get) => {
+      let best = null;
+      for (const d of Object.keys(all)) {
+        const e = all[d]; if (e.kind !== kind || !e.rows || !e.rows.length) continue;
+        for (let i = e.rows.length - 1; i >= 0; i--) {
+          const r = e.rows[i], x = get(r.v, r);
+          if (x != null && isFinite(x)) { if (!best || (best.sim && !e.sim) || (!!best.sim === !!e.sim && r.ts > best.ts)) best = { x: +x, ts: r.ts, dev: d, e, sim: e.sim, cal: r.cal }; break; }
+        }
+      }
+      return best;
+    };
+    const mean = a => { const v = (a || []).filter(x => x != null && isFinite(x)); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+    const W = F.cmp && F.cmp.w, A = F.cmp && F.cmp.a;
+    const OM = "Open-Meteo (weather model)", OS = "Open-Meteo soil (model, top 1 cm)", OA = "Open-Meteo air quality (CAMS)";
+    const rowsDef = [
+      ["Air temperature", "°C", 1, pick("node", v => v.t_air_c), "temperature_2m", W, OM, 2, "AHT20"],
+      ["Humidity", "%", 0, pick("node", v => v.rh_pct), "relative_humidity_2m", W, OM, 10, "AHT20"],
+      ["Air pressure", "hPa", 0, pick("node", v => v.p_hpa), "surface_pressure", W, OM, 4, "BMP280"],
+      ["Dust vs PM2.5", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm2_5", A, OA, 20, "GP2Y1010, all dust (estimate)"],
+      ["Dust vs PM10", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm10", A, OA, 25, "GP2Y1010, all dust (estimate)"],
+      ["Light vs sunshine", "lux", 0, pick("node", v => v.lux), "shortwave_radiation", W, OM + ", W/m² × 120", null, "BH1750", x => x * 120],
+      ["Soil temperature", "°C", 1, pick("tag", v => v.has_t ? v.t_soil_c : null), "soil_temperature_0cm", W, OS, 3, "DS18B20"],
+      ["Soil wetness", "%", 0, pick("tag", v => mean(v.soil_pct)) || pick("node", v => v.soil_pct), "soil_moisture_0_to_1cm", W, OS + ", water content", null, "capacitive probes (index 0–100)", x => x * 100]
+    ];
+    const rows = [];
+    let agree = 0, compared = 0;
+    for (const [lbl, unit, dp, k, key, src, srcName, tol, sensor, conv] of rowsDef) {
+      if (!k) continue;
+      let o = cmpAt(src, key, k.ts);
+      if (o != null && conv) o = conv(o);
+      let diff = "", verdict = "";
+      if (o != null) {
+        if (tol != null) {
+          const d = k.x - o; compared++;
+          const ok = Math.abs(d) <= tol; if (ok) agree++;
+          diff = (d >= 0 ? "+" : "−") + nf(Math.abs(d), dp);
+          verdict = ok ? `<span class="gvf-pill" style="background:rgba(18,185,129,.16)">agrees</span>` : `<span class="gvf-pill off">differs</span>`;
+        } else verdict = `<span class="gv-src">different scales: compare the trend</span>`;
+      } else verdict = `<span class="gv-src">${F.cmpBusy || !F.cmp ? "loading…" : "no data for that hour"}</span>`;
+      rows.push(`<tr><td><b>${esc(lbl)}</b><br><span class="gv-src">${esc(sensor)}</span></td>` +
+        `<td>${nf(k.x, dp)} ${esc(unit)}<br><span class="gv-src">${k.sim ? '<b style="color:#e5484d">SIMULATED</b> · ' : ""}${esc(devName(k.dev, k.e))} · ${esc(when(k.ts))}</span></td>` +
+        `<td>${o == null ? "—" : nf(o, dp) + " " + esc(unit)}<br><span class="gv-src">${esc(srcName)}</span></td>` +
+        `<td>${diff || "—"}</td><td>${verdict}</td></tr>`);
+    }
+    if (!rows.length) return head + `<p class="gv-src">No kit readings yet to compare. Readings from the Field Node and the Sapling Tags appear here next to the open data for the same hour.</p></div>`;
+    return head +
+      `<p class="gv-src">The kit's newest readings beside what the open data this app uses says for the same place and hour (${nf(c.lat, 4)}, ${nf(c.lon, 4)}). ` +
+      `Model figures cover a grid square kilometres wide; the kit measures one spot, so a gap is normal and is why measuring on site matters.` +
+      (compared ? ` <b>${agree} of ${compared}</b> comparable readings agree within the usual margin.` : "") + `</p>` +
+      `<div style="overflow-x:auto"><table class="gvf-cmp"><thead><tr><th>Measure</th><th>Field kit</th><th>Open data</th><th>Kit − open</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` +
+      `<p class="gv-src">Margins counted as agreeing: temperature ±2 °C, humidity ±10 %, pressure ±4 hPa (the model uses ground height, so a few hPa is normal), dust ±20 µg/m³ against PM2.5 and ±25 against PM10 (the kit's dust sensor sees all particles and is uncalibrated unless zeroed), soil temperature ±3 °C. Light and soil wetness use different scales, so only their direction over time is comparable.</p></div>`;
+  }
+
   function setupHtml(all) {
     const devs = Object.keys(all).filter(d => !all[d].sim);
     const cal = devs.map(dev => {
@@ -15076,11 +15792,11 @@ GV.field = (() => {
         `<input type="number" min="100" max="20000" step="50" placeholder="grams" data-grams="${id}" style="width:80px">${b("pen_scale", "Known weight")}${b("reset", "Reset")}</div>`;
       return "";
     }).join("");
-    return `<div class="section"><h3>Setup</h3>` +
-      `<p class="gv-src">Each step is queued on the Hub and carried out the next time that device reports: within 5 minutes for the Field Node and 15 for a Tag (press its reset button to report now). The Penetrometer does it on its next push: push once, let go, and while its light blinks fast for 10 seconds leave it untouched (zero) or rest the weight on the knob.</p>` +
+    return `<div class="section"><h3>Setup &amp; test</h3>` + testHtml() +
+      `<h3>Calibrate</h3><p class="gv-src">Each step is queued on the Hub and carried out the next time that device reports: within 5 minutes for the Field Node and 15 for a Tag (press its reset button to report now). The Penetrometer does it on its next push: push once, let go, and while its light blinks fast for 10 seconds leave it untouched (zero) or rest the weight on the knob.</p>` +
       `<div class="gv-briefbtns"><button class="gv-mini" data-f="loc">Kit location = the selected point</button><button class="gv-mini" data-f="devices">Refresh the device list</button></div>` +
       (cal || `<p class="gv-src">No devices have reported yet.</p>`) +
-      `<div class="gv-briefbtns" style="margin-top:12px"><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi, key and stored readings</button></div>` +
+      (F.connected ? `<div class="gv-briefbtns" style="margin-top:12px"><button class="gv-mini" data-f="forget">Clear the Hub's Wi-Fi, key and stored readings</button></div>` : `<p class="gv-src">Over Wi-Fi: tests and calibration only. Changing the Hub's Wi-Fi, its account key or clearing it needs USB.</p>`) +
       `</div>`;
   }
   /* ---------- kit status ----------
@@ -15143,6 +15859,10 @@ GV.field = (() => {
         ? `Last check-in with your account ${esc(ago(ch.seen))}${ch.fw ? " · firmware " + esc(ch.fw) : ""}. Readings arrive from your account about once a minute; on the same Wi-Fi this app reads the Hub directly.`
         : on
         ? `firmware ${esc((info && info.fw) || "?")} · ${nMods} of ${esc((info && info.max_dev) || 48)} modules${sig}${info && info.queued ? " · " + info.queued + " readings waiting to upload" : ""}`
+        : !ch && F.cloudAt
+        ? `${LAN.ok[h] ? "Last heard over Wi-Fi " + esc(ago(LAN.ok[h])) + ". " : ""}<b>This Hub is not linked to your account</b>, so it does not upload and this app can only see it on the same Wi-Fi. Plug it in by USB once while signed in: it links itself, and from then on it shows here from any network.`
+        : ch && ch.seen
+        ? `Last upload to your account ${esc(ago(ch.seen))}${LAN.ok[h] ? "; last heard over Wi-Fi " + esc(ago(LAN.ok[h])) : ""}. The Hub uploads every few minutes while its Wi-Fi has internet; if it has been longer, check that its Wi-Fi is on and online (Setup over USB shows why a join failed).`
         : `${LAN.ok[h] ? "Last heard over Wi-Fi " + esc(ago(LAN.ok[h])) + ". " : ""}${host ? "Looking for it on Wi-Fi at " + esc(host) + ". " : ""}Plug it in by USB, or put this computer on the same Wi-Fi or hotspot as the Hub.`;
       const old = LAN.dev && LAN.dev[h] && LAN.dev[h].old && !usb
         ? `<p class="gv-src">This Hub's firmware cannot list its modules over Wi-Fi; update it to 1.2.2 (Flash firmware…). Modules below come from their readings.</p>` : "";
@@ -15226,11 +15946,15 @@ GV.field = (() => {
         (devs.some(d => all[d].sim) ? `<button class="gv-mini" data-f="cleardemo">Remove demo data</button>` : "") +
         `<button class="gv-mini" data-f="cloud">Fetch from my account</button>` +
         `<button class="gv-mini" data-f="flash">Flash firmware…</button>` +
+        `<button class="gv-mini${F.setupOpen ? " gv-mini-ai" : ""}" data-f="setupopen">Setup &amp; test</button>` +
       `</div>` +
       lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
       (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") + `</div>` +
+      (F.setupOpen ? ((F.connected || lanHubForSetup()) ? setupHtml(all)
+        : `<div class="section"><h3>Setup &amp; test</h3><p class="gv-src">Connect the Hub by USB, or put this computer on the same Wi-Fi or hotspot as the Hub, to test its light, screen and buzzer and to calibrate the sensors.</p></div>`) : "") +
       statusHtml(all) +
+      compareHtml(all) +
       (F.connected && F.hub ? wifiHtml() : "") +
       planHtml(all) +
       `<div class="section"><h3>Show on the map</h3><div class="gvf-seg">` +
@@ -15240,7 +15964,7 @@ GV.field = (() => {
       `<div class="section"><h3>Devices</h3>` +
       (devs.length ? devs.map(d => deviceCard(d, all[d])).join("") : `<p class="gv-src">Nothing yet. Connect the Hub, or add demo data to see how this looks.</p>`) +
       `</div>` +
-      (F.connected ? setupHtml(all) : ""), true);
+      (F.connected && !F.setupOpen ? setupHtml(all) : ""), true);
     bind();
   }
   function bind() { bindIn(document.getElementById("gvDockBody")); }
@@ -15306,6 +16030,8 @@ GV.field = (() => {
         }
         if (f === "pickssid") { const i = document.getElementById("gvfSsid"); if (i) { i.value = el.dataset.ssid || ""; const pw = document.getElementById("gvfPass"); if (pw) pw.focus(); } return; }
         if (f === "register") return registerHub();
+        if (f === "setupopen") { F.setupOpen = !F.setupOpen; return repaintSoon(); }
+        if (f === "hwtest") return sendSetup({ cmd: "test", what: el.dataset.what });
         if (f === "forget") return send({ cmd: "forget" });
         if (f === "wifioff") return send({ cmd: "wifi", ssid: "", pass: "" });
         if (f === "wifi") {
@@ -15343,7 +16069,7 @@ GV.field = (() => {
             if (!(g >= 100)) return note("Enter the known weight in grams (100 g or more) first");
             msg.grams = g;
           }
-          return send(msg);
+          return sendSetup(msg);
         }
       };
     });
@@ -26528,7 +27254,8 @@ else gvBootUI();
       const intro = document.getElementById("intro");
       const sheetUp = sheet && sheet.classList.contains("on");
       const introUp = intro && intro.style.display !== "none";
-      if (!sheetUp && !introUp && window.map && document.getElementById("gvDock")) break;
+      const termsUp = !!document.getElementById("gvTerms");
+      if (!sheetUp && !introUp && !termsUp && window.map && document.getElementById("gvDock")) break;
       await sleep(1000);
     }
     try { done = localStorage.getItem(DONE_KEY) === "1"; } catch (e) {}
