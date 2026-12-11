@@ -265,3 +265,9 @@ until `EAS_PROJECT_ID` is set.
 - Check what a phone would get: `curl https://u.expo.dev/<projectId> -H "expo-platform: android" -H "expo-runtime-version: 1.0.3" -H "expo-channel-name: preview" -H "expo-protocol-version: 1" -H "accept: multipart/mixed"`.
 - Native changes (new modules, permissions, plugins) need a new APK with a new version.
 - `eas update` exports into `dist/` and wipes it: keep built APKs in `apk/` (git-ignored), not `dist/`.
+
+## Compulsory updates
+
+- Over-the-air updates apply at once: the app fetches and restarts into a waiting update on launch and on return to the front.
+- Minimum versions live in `docs/mobile-min.json` of green-vision-releases (`min_android`, `min_ios`, `min_web`). An app below its minimum shows a full-screen "Update required" screen that cannot be closed; the last minimum seen is remembered offline. Raise `min_android` only after that APK is published, or everyone is locked out with nothing to install.
+- Only 1.0.3 and later have this; 1.0.0–1.0.2 cannot be forced.
