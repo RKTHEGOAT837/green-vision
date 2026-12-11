@@ -13,9 +13,13 @@ import { useAuth } from "@/lib/auth";
 import { Button, C, Card, Field, P, s } from "@/components/ui";
 
 interface Source { name: string; url?: string; kind?: string }
-interface Turn { q: string; place: string; a?: string; by?: string; note?: string; sources?: Source[]; grounded?: boolean; err?: string; at: number }
+interface Turn { q: string; place: string; help?: boolean; a?: string; by?: string; note?: string; sources?: Source[]; grounded?: boolean; err?: string; at: number }
 
 const KEY = "gv.assistant";
+/* A greeting or a word or two is not a planning question: answered here,
+   without the server (which wants at least 3 characters) or the model. */
+const SMALL_TALK = /^(yo+|hi+|hii+|hey+|hello+|helo|hlo|namaste|namaskar|ok(ay)?|thanks?|thank you|ty|sup|good (morning|afternoon|evening))[\s!.?]*$/i;
+const HELP = "Hi! I help with planning greenery. Ask me things like:\n- Which trees for a road median here?\n- Is it too hot to plant saplings this week?\n- Which species cope with this air pollution?\n- Do my saplings need water today?\n- What will 6-8 ft saplings of Neem cost?\nPick a place above, or type one, so I can look up its weather, soil and air.";
 const CITIES = ["Ahmedabad", "Bengaluru", "Chennai", "Delhi", "Mumbai"];
 const KIT = "My kit's location";
 const SUGGEST = [
@@ -53,7 +57,13 @@ export default function Assistant() {
   const where = typed.trim() || (place === KIT ? "" : place);
   async function ask(text?: string) {
     const question = (text ?? q).trim();
-    if (question.length < 3 || busy || !user) return;
+    if (!question || busy || !user) return;
+    if (question.length < 3 || SMALL_TALK.test(question)) {
+      setQ("");
+      save([...turns, { q: question, place: "", help: true, a: HELP, at: Date.now() }]);
+      setTimeout(() => scroll.current?.scrollToEnd({ animated: true }), 50);
+      return;
+    }
     setBusy(true); setQ("");
     const label = where || KIT;
     const pending: Turn = { q: question, place: label, at: Date.now() };
@@ -110,12 +120,12 @@ export default function Assistant() {
           <View key={t.at + ":" + i} style={{ marginTop: 10 }}>
             <View style={{ alignSelf: "flex-end", maxWidth: "88%", backgroundColor: C.green, borderRadius: 14, paddingVertical: 9, paddingHorizontal: 12 }}>
               <Text style={{ color: C.onGreen, fontSize: 15 }}>{t.q}</Text>
-              <Text style={{ color: C.onGreen, opacity: 0.8, fontSize: 11, marginTop: 3 }}>{t.place}</Text>
+              {t.place ? <Text style={{ color: C.onGreen, opacity: 0.8, fontSize: 11, marginTop: 3 }}>{t.place}</Text> : null}
             </View>
             {t.a || t.err ? (
               <Card style={{ marginTop: 8 }}>
                 {t.err ? <P style={{ color: C.red }}>{t.err}</P> : <Text style={{ color: C.ink, fontSize: 15, lineHeight: 22 }}>{t.a}</Text>}
-                {t.a ? (
+                {t.a && !t.help ? (
                   <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 8 }}>
                     <Text style={{ color: t.grounded ? C.green : C.warnFg, fontSize: 12, fontWeight: "700" }}>
                       {t.grounded ? "✓ Every figure checked against the sources below" : "AI answer withheld: figures could not be checked"}</Text>
@@ -138,7 +148,7 @@ export default function Assistant() {
         <View style={{ flex: 1, marginRight: 8 }}>
           <Field placeholder="Ask a planning question" value={q} onChangeText={setQ} onSubmitEditing={() => ask()} returnKeyType="send" style={{ marginBottom: 0 }} />
         </View>
-        <View style={{ width: 84 }}><Button title="Ask" busy={busy} disabled={q.trim().length < 3} onPress={() => ask()} /></View>
+        <View style={{ width: 84 }}><Button title="Ask" busy={busy} disabled={!q.trim()} onPress={() => ask()} /></View>
       </View>
     </KeyboardAvoidingView>
   );
