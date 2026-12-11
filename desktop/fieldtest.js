@@ -362,7 +362,9 @@ app.whenReady().then(async () => {
     check("a plan can be made", await js(`!!document.querySelector('#gvDockBody [data-f="plandel"]')`));
     await js(`document.querySelector('#gvDockBody [data-f="plandel"]').onclick()`); await sleep(600);
     check("Delete this plan removes it", await js(`!document.querySelector('#gvDockBody [data-f="plandel"]') && !!document.querySelector('#gvDockBody [data-f="planha"]')`));
+    check("before a reset the Hub list shows a Hub", await js(`/Hub hub-[0-9a-f]{6}/.test(document.getElementById("gvDockBody").innerText)`));
     await js(`document.querySelector('#gvDockBody [data-f="resettab"]').onclick()`); await sleep(800);
+    check("Reset this tab clears the Hub list too", await js(`!/Hub hub-[0-9a-f]{6}/.test(document.getElementById("gvDockBody").innerText)`));
     check("Reset this tab leaves no devices or cards", (await js(`Object.keys(GV.field._db()).length + document.querySelectorAll("#gvDockBody .gvf-card").length`)) === 0);
     check("after a reset, old readings arriving again stay out", (await js(`(() => { GV.field.ingestLine(JSON.stringify({ t: "reading", dev: "a1b2c3d4e5f6", kind: "node", seq: 11, ts: Date.now() - 60000, v: { t_air_c: 31 } })); return Object.keys(GV.field._db()).length; })()`)) === 0);
     check("after a reset the kit is still activated", await js(`GV.field.unlocked()`));

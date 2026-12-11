@@ -14896,6 +14896,7 @@ GV.field = (() => {
   }
   function resetTab() {
     const all = db(); Object.keys(all).forEach(k => delete all[k]); save();
+    store.set(sk("lan"), {}); LAN.ok = {}; LAN.err = {}; LAN.dev = {};
     ["pos", "names", "plan", "loc", "hubwifi"].forEach(k => store.set(sk(k), k === "loc" || k === "plan" ? null : {}));
     store.set(sk("cut"), { "*": Date.now() });
     Object.assign(F, { show: null, addmod: null, setupOpen: false, cmp: null, lostWifi: null, sync: null });
@@ -15977,6 +15978,16 @@ GV.field = (() => {
     const real = Object.keys(all).filter(d => !all[d].sim && all[d].rows && all[d].rows.length);
     real.forEach(d => { const r = all[d].rows[all[d].rows.length - 1]; if (r.hub && r.hub !== "hub-000000") hubs.add(r.hub); });
     hubs.delete("hub-000000");   // the ID Hub firmware before 1.2.1 reported: not a real Hub
+    /* A Hub removed (its card's Remove, or Reset this tab) stays off the
+       list until it is plugged in by USB, answers on Wi-Fi, or uploads to
+       the account again after that moment. */
+    { const cut = cutMap();
+      for (const h of [...hubs]) {
+        const t = Math.max(cut["hub:" + h] || 0, cut["*"] || 0); if (!t) continue;
+        const ch = F.cloudHubs && F.cloudHubs[h];
+        const back = (F.connected && F.hub && F.hub.hub === h) || (LAN.ok[h] && LAN.ok[h] > t) || (ch && ch.seen > t);
+        if (!back) hubs.delete(h);
+      } }
     const seenMods = new Set();
     const modCard = (dev, kind, age, vbat, via) => {
       seenMods.add(dev);
@@ -16029,6 +16040,7 @@ GV.field = (() => {
         ? `<p class="gv-src">This Hub's firmware cannot list its modules over Wi-Fi; update it to 1.2.2 (Flash firmware…). Modules below come from their readings.</p>` : "";
       return `<div class="gvf-stat-hub${on ? "" : " off"}"><div class="gvf-hubtop"><span class="gvf-dot big${on ? " on" : ""}"></span><b>Hub ${esc(h)}</b>${pills}</div>` +
         `<div class="gvf-hubsub">${sub}</div>${old}` +
+        (usb ? "" : `<div class="gv-briefbtns" style="margin-top:8px"><button class="gv-mini" data-f="delhub" data-k="${esc(h)}">Remove</button></div>`) +
         (mods.length ? `<div class="gvf-mods2">${mods.join("")}</div>` : `<p class="gv-src" style="margin-top:8px">${on ? "No modules have reported to this Hub yet. Switch a module on near it; it pairs by itself." : ""}</p>`) +
         `</div>`;
     });
@@ -16198,12 +16210,20 @@ GV.field = (() => {
           if (!window.confirm("Delete " + devName(dev, db()[dev]) + " and its readings from this computer?\n\nIf the device is still running, it shows up again with its next reading. To stop that, switch it off or take it off the Hub.")) return;
           removeDevice(dev); return note("Device deleted");
         }
+        if (f === "delhub") {
+          const h = el.dataset.k;
+          if (!window.confirm("Remove Hub " + h + " from this list?\n\nIt comes back by itself if it is plugged in by USB, answers on this Wi-Fi, or uploads to your account again.")) return;
+          const c = cutMap(); c["hub:" + h] = Date.now(); store.set(sk("cut"), c);
+          const lm = store.get(sk("lan"), {}); delete lm[h]; store.set(sk("lan"), lm);
+          delete LAN.ok[h]; delete LAN.err[h]; if (LAN.dev) delete LAN.dev[h];
+          return repaintSoon();
+        }
         if (f === "plandel") {
           if (!window.confirm("Delete your kit plan for this land?")) return;
           store.set(sk("plan"), null); F.addmod = null; return repaintSoon();
         }
         if (f === "resettab") {
-          if (!window.confirm("Reset the Field kit tab?\n\nThis removes every device, all stored readings, the kit plan, the kit location, names and map positions from this computer. Your account, kit activation and the Hub's own settings are kept. This cannot be undone.")) return;
+          if (!window.confirm("Reset the Field kit tab?\n\nThis removes every Hub and device from the list, all stored readings, the kit plan, the kit location, names and map positions from this computer. Your account, kit activation and the Hub's own settings are kept. This cannot be undone.")) return;
           return resetTab();
         }
         if (f === "setupopen") { F.setupOpen = !F.setupOpen; return repaintSoon(); }
