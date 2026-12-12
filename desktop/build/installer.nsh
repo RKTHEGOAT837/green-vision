@@ -26,7 +26,18 @@
 ;      - a copy started by an elevated installer ("Run Green Vision" on the
 ;        last page of an admin install), which a per-user taskkill can't stop.
 ;    So: ask the app to close, then force-close every process whose file sits
-;    in a GreenVision install folder (any copy, any install mode). If something
+;    in a GreenVision install folder (any copy, any install mode).
+;
+;    The engine is matched by what it runs (python.exe -m greenplan.server),
+;    not only by where it sits. 1.6.5 matched only *\GreenVision\resources\*
+;    and missed it twice, so the old uninstaller still failed with
+;    "Failed to uninstall old application files: 2" on some PCs:
+;      - past a 110-character install path (long user name, OneDrive,
+;        a chosen folder) engine.js starts it through the junction
+;        %APPDATA%\Green Vision\e, so its path is ...\Green Vision\e\python;
+;      - an install folder with any other name than GreenVision.
+;    1.6.3's engine also outlives its app (fixed in 1.6.5), so on a PC
+;    upgrading from 1.6.3 it is often still running with the app closed. If something
 ;    is still running, it can only be an elevated copy: say so plainly and let
 ;    the person close it and retry. Used by the installer and the uninstaller.
 !macro customCheckAppRunning
@@ -37,7 +48,7 @@
   gvCloseLoop:
   nsExec::Exec `"$SYSDIR\taskkill.exe" /f /im "${APP_EXECUTABLE_FILENAME}" /t`
   Pop $R0
-  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$m = { Get-CimInstance Win32_Process | Where-Object { $$_.ProcessId -ne $$PID -and ($$_.Name -eq '${APP_EXECUTABLE_FILENAME}' -or ($$_.ExecutablePath -and $$_.ExecutablePath -like '*\GreenVision\resources\*')) } }; & $$m | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; for ($$i = 0; $$i -lt 10 -and @(& $$m).Count; $$i++) { Start-Sleep -Milliseconds 500 }; exit [int](@(& $$m).Count -gt 0)"`
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$m = { Get-CimInstance Win32_Process | Where-Object { $$_.ProcessId -ne $$PID -and ($$_.Name -eq '${APP_EXECUTABLE_FILENAME}' -or ($$_.ExecutablePath -and ($$_.ExecutablePath -like '*\GreenVision\resources\*' -or $$_.ExecutablePath -like '*\Green Vision\e\*')) -or ($$_.Name -eq 'python.exe' -and $$_.CommandLine -like '*greenplan.server*')) } }; & $$m | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; for ($$i = 0; $$i -lt 10 -and @(& $$m).Count; $$i++) { Start-Sleep -Milliseconds 500 }; exit [int](@(& $$m).Count -gt 0)"`
   Pop $R0
   ${If} $R0 == 1
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Green Vision is still running and could not be closed (it was probably started as administrator).$\r$\n$\r$\nClose Green Vision, including its icon near the clock, or restart the computer, then click Retry." /SD IDCANCEL IDRETRY gvCloseLoop

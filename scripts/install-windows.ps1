@@ -67,17 +67,23 @@ function Find-GreenVision {
 
 function Stop-GreenVision {
   $p = Get-Process -Name "GreenVision" -ErrorAction SilentlyContinue
-  if ($p) {
+  # The engine is checked even when the app is closed: up to 1.6.4 it kept
+  # running after its app quit, held the install folder open, and the old
+  # uninstaller then failed with "Failed to uninstall old application files: 2".
+  $eng = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like "*greenplan.server*" })
+  if ($p -or $eng.Count) {
     Say "Closing Green Vision..."
-    $p | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }
-    Start-Sleep -Seconds 3
-    Get-Process -Name "GreenVision" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    # Its engine is a child Python process; make sure the port is freed too.
+    if ($p) {
+      $p | ForEach-Object { try { $_.CloseMainWindow() | Out-Null } catch {} }
+      Start-Sleep -Seconds 3
+      Get-Process -Name "GreenVision" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    }
     Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
       Where-Object { $_.CommandLine -like "*greenplan.server*" } |
       ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
-    return $true
+    return [bool]$p
   }
   return $false
 }
