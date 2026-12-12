@@ -3337,7 +3337,9 @@ async function engineNarrative(lat,lon,aqi,vegPct){
          establishment water in the whole catalogue. The browser has already
          read the climate normal for this point by the time this runs; not
          sending it was the only reason the engine could not use it. */
-      body:JSON.stringify({lat,lon,aqi:aqi==null?undefined:aqi,vegPct,
+      /* text:"later" - the species now, the AI-written reason after (see
+         below). An engine older than this ignores it and answers as before. */
+      body:JSON.stringify({lat,lon,aqi:aqi==null?undefined:aqi,vegPct,text:"later",
         rain_mm_yr: (GV.ctx && GV.ctx.wa && GV.ctx.wa.climate &&
                      isFinite(GV.ctx.wa.climate.rain_mm_yr))
                     ? GV.ctx.wa.climate.rain_mm_yr : undefined,
@@ -3346,7 +3348,12 @@ async function engineNarrative(lat,lon,aqi,vegPct){
            the SoilGrids/SMAP estimate and says so. */
         measured: (window.GV && GV.field && GV.field.measuredAt)
                     ? (GV.field.measuredAt(lat,lon) || undefined) : undefined})
-    },9000);
+    /* Was 9 s. An engine that writes the reason before replying takes 13 s
+       typical and up to 50 s on an integrated GPU (stress test 2026-12-12),
+       so the reply - species list and all - was thrown away on every such
+       laptop. 60 s lets an older engine's answer through; a current one
+       answers in milliseconds because the sentence comes separately. */
+    },60000);
     if(r&&r.ok) j=await r.json();
   }catch(e){}
   if(!j||j.error||seq!==_narrSeq) return;
@@ -3357,8 +3364,10 @@ async function engineNarrative(lat,lon,aqi,vegPct){
   box.innerHTML=
     '<div class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '+
     'stroke-width="2"><path d="M12 2l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>'+
-    esc(gvEngineSourceLabel(j.source))+'</div>'+
-    esc(j.justification||"")+
+    '<span id="pNarrSrc">'+esc(gvEngineSourceLabel(j.source))+'</span></div>'+
+    '<span id="pNarrText">'+esc(j.justification||"")+'</span>'+
+    (j.write?'<div id="pNarrWait" class="gv-src" style="margin-top:6px">Writing the reason on this computer with '+
+      esc(gvModelName(gvActiveLLM()))+'… the rule-based reason above stays if it cannot.</div>':"")+
     (j.soil_source&&/field kit/i.test(j.soil_source)
       ?'<div class="gv-src" style="margin-top:6px">Soil wetness used for the species check: measured by '+esc(j.soil_source)+'</div>':"")+
     (sp.length?
@@ -3382,6 +3391,23 @@ async function engineNarrative(lat,lon,aqi,vegPct){
       : 'From the trained panel for H3 cell <code>'+esc(j.zone||"")+'</code>. ')+
     'Species are filtered against this cell\'s SoilGrids pH and texture where '+
     'coverage exists.</div>';
+
+  /* The AI-written reason, when the engine handed back its facts instead of
+     waiting for the model. The rule-based reason and its "no AI model used"
+     label stay on screen until a checked sentence replaces both; a newer
+     click (seq) wins, so a late sentence never lands on another point. */
+  if(j.write){
+    const res = await gvAIPost("/api/ai/write", j.write, /7b/i.test(gvActiveLLM()) ? 180000 : 90000);
+    if(seq!==_narrSeq) return;
+    const w=$("#pNarrWait"); if(w) w.remove();
+    const tx=$("#pNarrText"), src=$("#pNarrSrc");
+    if(res&&res.ok&&res.text&&tx&&src){
+      tx.textContent=res.text;
+      src.textContent="Species: Green Vision matcher (soil, rainfall, air quality). Reason AI-written by "+
+        gvModelName(res.model||gvActiveLLM())+" via Intel OpenVINO on "+gvDeviceName(res.device)+
+        " in "+(Math.round((res.ms||0)/100)/10)+" s, checked against the cell\u2019s figures";
+    }
+  }
 }
 
 /* =====================================================================

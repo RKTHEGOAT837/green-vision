@@ -836,6 +836,7 @@ class Engine:
         if measured:
             row["soil"] = {**(row["soil"] or {}), **measured}
         used = self._reasoning_label()
+        write = None
         if self.cfg.model.provider == "openvino":
             # ON THIS MACHINE: the matcher picks, the model explains.
             #
@@ -859,8 +860,12 @@ class Engine:
                 facts.append(f"Forecast change in air quality index: {row['aqi_pred_delta']:+.1f} "
                              f"({'getting worse' if row['aqi_pred_delta'] > 0 else 'improving'})")
             if row.get("ndvi_slope") is not None:
+                # ndvi_slope is per MONTH (the panel is monthly; engine.py
+                # reports ndvi_slope * 12 as the yearly trend). This line used
+                # to print it as "a year", so the AI-written reason understated
+                # the trend twelvefold next to the rule-based +0.0010/yr.
                 facts.append(f"Green cover is {'falling' if row['ndvi_slope'] < 0 else 'rising'} "
-                             f"by {abs(row['ndvi_slope']):.4f} NDVI a year")
+                             f"by {abs(row['ndvi_slope']) * 12:.4f} NDVI a year")
             if row.get("plantable_space") is not None:
                 # Worded so it cannot be read as green cover: the model turned
                 # "not vegetated: 55%" into "green cover at 55%".
@@ -877,12 +882,25 @@ class Engine:
                                  f"{round(sd['measured_soil_pct'])} on a scale from 0 (dry air) to 100 (water)")
             if names:
                 facts.append("Species chosen: " + ", ".join(names))
-            said = ai_tools.write({"task": "justify_cell", "facts": facts})
-            if said.get("ok"):
-                recs = [{**recs[0], "justification": said["text"]}]
-                used = "openvino-local (written on this machine, %s)" % (said.get("device") or "OpenVINO")
-            else:
+            if str(body.get("text") or "") == "later" and recs:
+                # The studio asked for the advice now and the sentence after.
+                # Writing it takes the 1.5B model 6-50 s on an integrated GPU
+                # (13 s typical, measured 2026-12-12), one request at a time,
+                # and the studio gave up on this whole reply after 9 s - so on
+                # a slower laptop the species list, computed in about 5 ms,
+                # never reached the point report. Now the rule-based reason
+                # goes out at once, labelled as not AI-written, with the facts
+                # the model would write from; the studio sends those to
+                # /api/ai/write and swaps the sentence in when it is ready.
                 used = "offline-engine"
+                write = {"task": "justify_cell", "facts": facts}
+            else:
+                said = ai_tools.write({"task": "justify_cell", "facts": facts})
+                if said.get("ok"):
+                    recs = [{**recs[0], "justification": said["text"]}]
+                    used = "openvino-local (written on this machine, %s)" % (said.get("device") or "OpenVINO")
+                else:
+                    used = "offline-engine"
             species = [self._species_card(n) for n in names]
         else:
             try:
@@ -907,6 +925,9 @@ class Engine:
             # Which soil the species check used, so the studio can say so.
             "soil_source": ((row["soil"] or {}).get("measured_source")
                             or ("SoilGrids / SMAP" if row["soil"] else None)),
+            # Only with text="later": what to send to /api/ai/write for the
+            # AI-written reason. None means the reply above is final.
+            "write": write,
         }
 
     # ------------------------------------------------------------------
