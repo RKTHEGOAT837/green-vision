@@ -555,7 +555,9 @@ async function fieldEnsure() {
     DB.prepare("CREATE TABLE IF NOT EXISTS field_codes (hash TEXT PRIMARY KEY, kit TEXT, created INTEGER NOT NULL, redeemed_by TEXT, redeemed_at INTEGER)"),
     DB.prepare("CREATE TABLE IF NOT EXISTS field_readings (id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, dev TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL, measured_at INTEGER NOT NULL, ts_src TEXT NOT NULL, received INTEGER NOT NULL, lat REAL, lon REAL, cal INTEGER NOT NULL DEFAULT 0, vbat_mv INTEGER, raw_json TEXT NOT NULL)"),
     DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS field_readings_uniq ON field_readings (device, dev, seq, measured_at)"),
-    DB.prepare("CREATE INDEX IF NOT EXISTS field_readings_dev ON field_readings (dev, measured_at)")
+    DB.prepare("CREATE INDEX IF NOT EXISTS field_readings_dev ON field_readings (dev, measured_at)"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_heard (device TEXT PRIMARY KEY, owner TEXT NOT NULL, at INTEGER NOT NULL, via TEXT NOT NULL, info TEXT)"),
+    DB.prepare("CREATE TABLE IF NOT EXISTS field_state (owner TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, at INTEGER NOT NULL, by TEXT, PRIMARY KEY (owner, k))")
   ]);
 }
 const hexOf = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
@@ -698,9 +700,9 @@ async function fieldUpload(req, body, rawText) {
 function fieldRow(r) {
   let v = {};
   try { v = JSON.parse(r.raw_json); } catch {}
-  const ai = v && v._ai; if (v) delete v._ai;
+  const ai = v && v._ai, via = v && v._via; if (v) { delete v._ai; delete v._via; }
   return { device: r.device, dev: r.dev, kind: r.kind, seq: r.seq, ts: r.measured_at, ts_src: r.ts_src,
-           lat: r.lat, lon: r.lon, cal: !!r.cal, vbat_mv: r.vbat_mv || 0, v, ...(ai ? { ai } : {}) };
+           lat: r.lat, lon: r.lon, cal: !!r.cal, vbat_mv: r.vbat_mv || 0, v, ...(ai ? { ai } : {}), ...(via ? { via } : {}) };
 }
 async function fieldLatest(email, url) {
   await fieldEnsure();
@@ -709,8 +711,111 @@ async function fieldLatest(email, url) {
     "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
     "WHERE d.owner = ? AND r.measured_at > ? ORDER BY r.measured_at DESC LIMIT 3000")
     .bind(email, Date.now() - days * 864e5).all()).results || [];
-  const hubs = (await DB.prepare("SELECT id, hub, fw, created, last_seen, lan_ip, lan_token FROM field_devices WHERE owner = ?").bind(email).all()).results || [];
+  const hubs = (await DB.prepare("SELECT d.id, d.hub, d.fw, d.created, d.last_seen, d.lan_ip, d.lan_token, h.at AS heard_at, h.via AS heard_via, h.info AS heard_info" +
+    " FROM field_devices d LEFT JOIN field_heard h ON h.device = d.id WHERE d.owner = ?").bind(email).all()).results || [];
+  for (const h of hubs) {
+    // The Hub's own status, as the last app that talked to it directly saw it
+    // (USB, or its Wi-Fi). Separate from last_seen, which only the Hub's own
+    // signed uploads move.
+    let info = null;
+    try { info = h.heard_info ? JSON.parse(h.heard_info) : null; } catch {}
+    h.heard = h.heard_at ? { at: h.heard_at, via: h.heard_via, info } : null;
+    delete h.heard_at; delete h.heard_via; delete h.heard_info;
+  }
   return json(200, { ok: true, hubs, readings: rows.map(fieldRow) });
+}
+
+/* ---------- field kit: one account, every app ----------
+   A Hub with working internet uploads its own readings (signed, above). But
+   a Hub can also reach an app directly: over USB on the desktop, or on its
+   own Wi-Fi when that Wi-Fi has no internet. Without these two routes, what
+   one app learnt that way stayed on that device, so the phone on mobile
+   data or the laptop at home never saw it.
+
+   /field/relay: an app forwards readings and the Hub's own status that it
+   received directly. Only for a Hub registered to this account. These are
+   vouched for by the signed-in account, not signed by the Hub, so each one
+   is stored with how it arrived (_via) and the apps say so. The Hub's
+   clock is required: a relayed reading without one cannot be matched
+   against the same reading uploaded by the Hub, and would be counted twice.
+
+   /field/state: the kit's settings that people make in one app (module
+   names and positions, removed modules, the land plan, the kit location),
+   one row per setting, newest change wins. */
+const RELAY_VIA = new Set(["desktop-usb", "desktop-wifi", "phone-wifi"]);
+const STATE_KEYS = new Set(["names", "pos", "cut", "plan", "loc"]);
+function cleanHubInfo(x) {
+  if (!x || typeof x !== "object") return null;
+  const num = (v, lo, hi) => (Number.isFinite(+v) && +v >= lo && +v <= hi ? +v : null);
+  const out = { fw: typeof x.fw === "string" ? x.fw.slice(0, 16) : null, rssi: num(x.rssi, -127, 0), up_s: num(x.up_s, 0, 1e9),
+    queued: num(x.queued, 0, 1e7), devices: num(x.devices, 0, 255), max_dev: num(x.max_dev, 0, 255),
+    time: typeof x.time === "boolean" ? x.time : null, key: typeof x.key === "boolean" ? x.key : null,
+    wifi: typeof x.wifi === "string" ? x.wifi.slice(0, 12) : null, list: [] };
+  if (Array.isArray(x.list)) for (const d of x.list.slice(0, 64)) {
+    if (!d || !/^[0-9a-f]{12}$/.test(String(d.dev || "")) || !FIELD_KINDS.has(d.kind)) continue;
+    out.list.push({ dev: d.dev, kind: d.kind, age_s: num(d.age_s, 0, 1e9), vbat_mv: num(d.vbat_mv, 0, 10000), pending: !!d.pending });
+  }
+  return out;
+}
+async function fieldRelay(email, body) {
+  await fieldEnsure();
+  const via = String(body.via || "");
+  if (!RELAY_VIA.has(via)) return json(400, { error: "via must be one of " + [...RELAY_VIA].join(", ") });
+  const hub = String(body.hub || "");
+  const dev = await DB.prepare("SELECT id FROM field_devices WHERE owner = ? AND hub = ?").bind(email, hub).first();
+  if (!dev) return json(404, { error: "that Hub is not linked to this account; connect it over USB once to link it" });
+  const list = Array.isArray(body.readings) ? body.readings : [];
+  if (list.length > FIELD_MAX_BATCH) return json(413, { error: "batch over " + FIELD_MAX_BATCH });
+  const now = Date.now(), stmts = [];
+  let skipped = 0;
+  for (const r of list) {
+    const v = r && r.v;
+    const ts = r && r.ts != null ? Number(r.ts) : NaN;
+    const ok = r && FIELD_KINDS.has(r.kind) && /^[0-9a-f]{12}$/.test(String(r.dev || "")) && !r.sim &&
+      Number.isInteger(r.seq) && r.seq >= 0 && v && typeof v === "object" && !Array.isArray(v) &&
+      Number.isFinite(ts) && ts > now - 30 * 864e5 && ts <= now + 5 * 60e3;
+    const ai = ok && r.ai && typeof r.ai === "object" && !Array.isArray(r.ai) ? r.ai : null;
+    const raw = ok ? JSON.stringify(Object.assign({}, v, ai ? { _ai: ai } : {}, { _via: via })) : "";
+    if (!ok || raw.length > 4000) { skipped++; continue; }
+    const lat = Number.isFinite(r.lat) && Math.abs(r.lat) <= 90 ? r.lat : null;
+    const lon = Number.isFinite(r.lon) && Math.abs(r.lon) <= 180 ? r.lon : null;
+    const vb = Number.isInteger(r.vbat_mv) && r.vbat_mv >= 0 && r.vbat_mv < 10000 ? r.vbat_mv : null;
+    // Same unique key as the Hub's own upload (device, module, sequence, the
+    // Hub's time), so a reading that arrives both ways is kept once.
+    stmts.push(DB.prepare("INSERT OR IGNORE INTO field_readings (device, dev, kind, seq, measured_at, ts_src, received, lat, lon, cal, vbat_mv, raw_json)" +
+      " VALUES (?, ?, ?, ?, ?, 'hub', ?, ?, ?, ?, ?, ?)").bind(dev.id, r.dev, r.kind, r.seq, Math.round(ts), now, lat, lon, r.cal ? 1 : 0, vb, raw));
+  }
+  const info = body.info ? cleanHubInfo(body.info) : null;
+  if (info) stmts.push(DB.prepare("INSERT INTO field_heard (device, owner, at, via, info) VALUES (?, ?, ?, ?, ?)" +
+    " ON CONFLICT(device) DO UPDATE SET at = excluded.at, via = excluded.via, info = excluded.info").bind(dev.id, email, now, via, JSON.stringify(info)));
+  if (stmts.length) await DB.batch(stmts);
+  return json(201, { ok: true, stored: stmts.length - (info ? 1 : 0), skipped, status: !!info });
+}
+async function fieldStateGet(email) {
+  await fieldEnsure();
+  const rows = (await DB.prepare("SELECT k, v, at, by FROM field_state WHERE owner = ?").bind(email).all()).results || [];
+  const state = {};
+  for (const r of rows) { try { state[r.k] = { v: JSON.parse(r.v), at: r.at, by: r.by || "" }; } catch {} }
+  return state;
+}
+async function fieldStatePut(email, body) {
+  await fieldEnsure();
+  const ch = body.changes && typeof body.changes === "object" ? body.changes : {};
+  const by = ["desktop", "phone", "web"].includes(body.by) ? body.by : "";
+  const now = Date.now(), stmts = [];
+  for (const [k, c] of Object.entries(ch)) {
+    if (!STATE_KEYS.has(k) || !c || typeof c !== "object") continue;
+    const text = JSON.stringify(c.v === undefined ? null : c.v);
+    if (text.length > 100000) return json(413, { error: k + " is too large" });
+    // The app's clock says when the change was made; one far in the future
+    // would win every later change, so it is held to now.
+    const at = Math.min(Number(c.at) || now, now + 60e3);
+    stmts.push(DB.prepare("INSERT INTO field_state (owner, k, v, at, by) VALUES (?, ?, ?, ?, ?)" +
+      " ON CONFLICT(owner, k) DO UPDATE SET v = excluded.v, at = excluded.at, by = excluded.by WHERE excluded.at > field_state.at")
+      .bind(email, k, text, at, by));
+  }
+  if (stmts.length) await DB.batch(stmts);
+  return json(200, { ok: true, state: await fieldStateGet(email) });
 }
 /* One sapling's newest soil reading (the id an NFC sticker on the tree
    carries), for any signed-in account, and nothing about whose it is. */
@@ -2643,7 +2748,7 @@ async function handle(req) {
        path nobody serves gets the 404 it deserves, signed in or not. */
     const AUTHED = new Set(["/me", "/projects", "/projects/delete", "/library",
       "/library/delete", "/chats", "/chats/clear", "/history",
-      "/field/devices", "/field/latest", "/field/activate", "/field/status",
+      "/field/devices", "/field/latest", "/field/activate", "/field/status", "/field/relay", "/field/state",
       "/field/push", "/field/push/remove", "/field/push/test", "/field/alerts", "/assistant/ask"]);
     if (!AUTHED.has(path)) return json(404, { error: "not found", path });
 
@@ -2723,6 +2828,17 @@ async function handle(req) {
     if (method === "GET" && path === "/field/latest") {
       if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
       return await fieldLatest(email, url);
+    }
+    if (method === "POST" && path === "/field/relay") {
+      if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
+      if (await hitLimit("relay:" + email, 60e3, 60)) return json(429, { error: "too many relays; try again in a minute" });
+      return await fieldRelay(email, body);
+    }
+    if (path === "/field/state") {
+      if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
+      if (method === "GET") return json(200, { ok: true, state: await fieldStateGet(email) });
+      if (method === "PUT") return await fieldStatePut(email, body);
+      return json(405, { error: "GET or PUT" });
     }
     // The phone app's planning assistant (worker/src/assistant.js): kit owners only.
     if (path === "/assistant/ask") {

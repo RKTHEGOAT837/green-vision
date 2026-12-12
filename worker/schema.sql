@@ -50,3 +50,24 @@ CREATE TABLE IF NOT EXISTS field_readings (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS field_readings_uniq ON field_readings (device, dev, seq, measured_at);
 CREATE INDEX IF NOT EXISTS field_readings_dev ON field_readings (dev, measured_at);
+-- The Hub's own status as the last app that talked to it directly saw it
+-- (POST /field/relay: desktop over USB, or an app on the Hub's Wi-Fi).
+-- Readings relayed the same way go into field_readings with "_via" inside
+-- raw_json. last_seen in field_devices is still moved only by the Hub itself.
+CREATE TABLE IF NOT EXISTS field_heard (
+  device TEXT PRIMARY KEY,       -- field_devices.id
+  owner TEXT NOT NULL,
+  at INTEGER NOT NULL,           -- epoch ms, server time
+  via TEXT NOT NULL,             -- desktop-usb | desktop-wifi | phone-wifi
+  info TEXT                      -- JSON: fw, rssi, queued, devices, list[]
+);
+-- Kit settings shared by every app on the account (PUT/GET /field/state):
+-- names, pos, cut, plan, loc. Newest change wins, per setting.
+CREATE TABLE IF NOT EXISTS field_state (
+  owner TEXT NOT NULL,
+  k TEXT NOT NULL,
+  v TEXT NOT NULL,               -- JSON
+  at INTEGER NOT NULL,           -- when the app made the change, epoch ms
+  by TEXT,                       -- desktop | phone | web
+  PRIMARY KEY (owner, k)
+);

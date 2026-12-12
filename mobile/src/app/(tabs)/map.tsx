@@ -8,7 +8,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { HtmlView, type HtmlViewHandle } from "@/components/HtmlView";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/lib/auth";
 import { useKit } from "@/lib/kitdata";
 import { ago, fmt, kitLocation, metricsFor, moduleName, modulesOf, trustOf, when } from "@/lib/kit";
@@ -20,10 +19,9 @@ export default function MapScreen() {
   const kit = useKit();
   const { user } = useAuth();
   const web = useRef<HtmlViewHandle | null>(null);
-  const [pos, setPos] = useState<Pos>({});
+  // Tag positions are shared through the account with the desktop's Field kit tab (same format).
+  const pos: Pos = kit.pos;
   const [placing, setPlacing] = useState<string | null>(null);
-  const posKey = "gv.pos:" + (kit.demo ? "demo" : user?.email || "");
-  useEffect(() => { AsyncStorage.getItem(posKey).then(x => setPos(x ? JSON.parse(x) : {})).catch(() => {}); }, [posKey]);
 
   const now = Date.now();
   const mods = useMemo(() => modulesOf(kit.readings, kit.hubs), [kit.readings, kit.hubs]);
@@ -43,12 +41,12 @@ export default function MapScreen() {
         .map(x => x.label.replace("Soil wetness, ", "") + " " + fmt(x.get(m.last), x.digits) + " " + x.unit).join(" · ");
       const t = trustOf(m.last);
       out.push({ kind: "tag", dev: m.dev, lat, lon, placed: !!p, sim: m.sim,
-        title: moduleName(m.dev, "tag", m.last),
+        title: moduleName(m.dev, "tag", m.last, kit.names),
         body: "Soil " + vals + "<br>capacitive probes · " + when(m.last.ts, now) + " (" + ago(m.last.ts, now) + ") · <b>" + t.text + "</b>" +
-          (p ? "<br>Position placed on this phone." : "<br><i>Position not set: shown around the kit. Tap \"Place\" below to set it.</i>") });
+          (p ? "<br>Position placed in the app (shared with your other devices)." : "<br><i>Position not set: shown around the kit. Tap \"Place\" below to set it.</i>") });
     });
     return out;
-  }, [loc && loc.lat, loc && loc.lon, tags.length, pos, kit.readings]);
+  }, [loc && loc.lat, loc && loc.lon, tags.length, pos, kit.readings, kit.names]);
 
   useEffect(() => { web.current?.run(`window.gvSet && gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)})`); }, [markers, placing]);
 
@@ -58,8 +56,8 @@ export default function MapScreen() {
       if (m.t === "ready") web.current?.run(`gvSet(${JSON.stringify(markers)}, ${JSON.stringify(placing)})`);
       if (m.t === "tap" && placing) {
         const next = { ...pos, [placing]: { lat: m.lat, lon: m.lon } };
-        setPos(next); setPlacing(null);
-        await AsyncStorage.setItem(posKey, JSON.stringify(next));
+        setPlacing(null);
+        kit.setShared("pos", next);
       }
     } catch {}
   };
@@ -84,7 +82,7 @@ export default function MapScreen() {
           <P fine>Sapling Tag positions are kept on this phone; the kit only reports its own location.</P>
           {tags.map(m => (
             <View key={m.dev} style={[s.row, { justifyContent: "space-between", paddingVertical: 6 }]}>
-              <Text style={{ color: C.ink }}>{moduleName(m.dev, "tag", m.last)}{pos[m.dev] ? "" : " · not placed"}</Text>
+              <Text style={{ color: C.ink }}>{moduleName(m.dev, "tag", m.last, kit.names)}{pos[m.dev] ? "" : " · not placed"}</Text>
               <Pressable onPress={() => setPlacing(m.dev)}><Text style={{ color: C.green, fontWeight: "700" }}>{pos[m.dev] ? "Move" : "Place"}</Text></Pressable>
             </View>
           ))}

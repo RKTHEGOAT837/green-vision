@@ -18,7 +18,7 @@ export default function ModuleScreen() {
   const now = Date.now();
   const m = modulesOf(kit.readings, kit.hubs).find(x => x.dev === dev);
   if (!m) return <View style={[s.screen, s.pad]}><P>No readings from this module in the last week.</P></View>;
-  const name = moduleName(m.dev, m.kind, m.last);
+  const name = moduleName(m.dev, m.kind, m.last, kit.names);
   const inSpan = m.rows.filter(r => now - r.ts <= span.ms);
   const calMix = new Set(inSpan.map(r => r.cal)).size > 1;
   return (

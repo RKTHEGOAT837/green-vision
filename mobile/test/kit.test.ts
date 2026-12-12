@@ -3,7 +3,7 @@
 // and the Hub's (field-kit/src/hub/main.cpp). Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALERT, alertsOf, hubOnline, kitLocation, mergeReadings, metricsFor, moduleConnected, modulesOf, seriesOf, trustOf, type Hub, type Reading } from "../src/lib/kit.ts";
+import { ALERT, alertsOf, applyCut, heardFresh, hubCut, mergeShared, moduleName, pendingShared, hubOnline, kitLocation, mergeReadings, metricsFor, moduleConnected, modulesOf, seriesOf, trustOf, type Hub, type Reading } from "../src/lib/kit.ts";
 import { parseLink } from "../src/lib/link.ts";
 import { demoKit } from "../src/lib/demo.ts";
 
@@ -119,4 +119,40 @@ test("minimum version compare", () => {
   assert.equal(isBelow(null, "9.9.9"), false);
   assert.equal(isBelow("1.0.3", ""), false);
   assert.equal(isBelow("1.0.3", "latest"), false);
+});
+
+/* Settings shared through the account (Worker /field/state), same rule as the desktop's applyState. */
+test("shared settings: the newer change wins, either way", () => {
+  const local = { names: { v: { a: "Neem" }, at: 100, synced: 100 }, pos: { v: { a: { lat: 1, lon: 2 } }, at: 300, synced: 0 } };
+  const m = mergeShared(local, { names: { v: { a: "Neem, north gate" }, at: 200, by: "desktop" }, pos: { v: {}, at: 250 } });
+  assert.equal(m.next.names!.v.a, "Neem, north gate");
+  assert.equal(m.changed, true);
+  assert.deepEqual(m.next.pos!.v, { a: { lat: 1, lon: 2 } }, "an older remote position does not undo the phone's newer one");
+  assert.deepEqual(Object.keys(m.pending), ["pos"], "the phone's newer position is still to be sent");
+});
+test("shared settings: once the account has it, nothing is pending", () => {
+  const local = { pos: { v: { a: { lat: 1, lon: 2 } }, at: 300, synced: 0 } };
+  const m = mergeShared(local, { pos: { v: { a: { lat: 1, lon: 2 } }, at: 300, by: "phone" } });
+  assert.deepEqual(pendingShared(m.next), {});
+  assert.equal(m.changed, false);
+});
+test("a module removed in another app is left out, newer readings come back", () => {
+  const rs = [R({ dev: "aaaaaaaaaaaa", ts: now - 5000 }), R({ dev: "aaaaaaaaaaaa", ts: now - 1000, seq: 2 }), R({ dev: "bbbbbbbbbbbb" })];
+  const out = applyCut(rs, { aaaaaaaaaaaa: now - 2000 });
+  assert.deepEqual(out.map(r => r.dev + r.seq), ["aaaaaaaaaaaa2", "bbbbbbbbbbbb1"]);
+  assert.equal(applyCut(rs, { "*": now }).length, 0);
+});
+test("a removed Hub stays off until it checks in again", () => {
+  assert.equal(hubCut(hub, { ["hub:" + hub.hub]: now }), true);
+  assert.equal(hubCut(hub, { ["hub:" + hub.hub]: now - 120_000 }), false);
+  assert.equal(hubCut(hub, {}), false);
+});
+test("status relayed by another app counts for 10 minutes", () => {
+  const h = { ...hub, heard: { at: now - 9 * 60_000, via: "desktop-usb" as const, info: { fw: "1.3.0" } } };
+  assert.ok(heardFresh(h, now));
+  assert.equal(heardFresh({ ...h, heard: { ...h.heard, at: now - 11 * 60_000 } }, now), null);
+});
+test("a name set in any app replaces the default module name", () => {
+  assert.equal(moduleName("d0e1f2a3b4c5", "node", null, { d0e1f2a3b4c5: "Gate node" }), "Gate node");
+  assert.equal(moduleName("d0e1f2a3b4c5", "node", null, { d0e1f2a3b4c5: "  " }), "Field Node B4C5");
 });

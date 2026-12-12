@@ -24,7 +24,7 @@ export default function Readings() {
             <Card key={m.dev}>
               <Pressable onPress={() => router.push({ pathname: "/module/[dev]", params: { dev: m.dev } })}>
                 <View style={[s.row, { justifyContent: "space-between" }]}>
-                  <View style={s.row}><Dot on={on} /><Text style={{ fontWeight: "800", fontSize: 16, color: C.ink }}>{moduleName(m.dev, m.kind, m.last)}</Text></View>
+                  <View style={s.row}><Dot on={on} /><Text style={{ fontWeight: "800", fontSize: 16, color: C.ink }}>{moduleName(m.dev, m.kind, m.last, kit.names)}</Text></View>
                   <Text style={{ color: C.green, fontWeight: "700" }}>Trends ›</Text>
                 </View>
                 <P fine>Latest reading {ago(m.last.ts, now)}{m.hub ? " · via " + m.hub : ""} · {m.dev}</P>

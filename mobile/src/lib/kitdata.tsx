@@ -7,6 +7,12 @@
    - /field/latest?days  Hubs and readings (7 days first, then 1 day every
                          minute while the app is open, merged)
    - http://<lan_ip>/api/devices  the Hub's own view (signal, queue, modules)
+   - /field/relay        passes that view on to the account (once a minute
+                         per Hub), so the desktop and other phones see the
+                         Hub's status even when its Wi-Fi has no internet
+   - /field/state        settings shared with the desktop and other phones:
+                         module names, Sapling Tag map positions, modules and
+                         Hubs removed. Newest change wins, per setting.
 
    Readings are cached on the phone so the last known state shows offline,
    labelled with when it was fetched. */
@@ -16,7 +22,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { api, lanDevices } from "./api";
 import { useAuth } from "./auth";
 import { demoKit } from "./demo";
-import { type Hub, type LanInfo, type Reading, mergeReadings, normKitCode } from "./kit";
+import { type Hub, type LanInfo, type Reading, type Shared, type SharedKey, applyCut, hubCut, mergeReadings, mergeShared, normKitCode, pendingShared } from "./kit";
 
 export interface KitStatus { known: boolean; activated: boolean; kit: string | null; since: number | null }
 
@@ -31,12 +37,16 @@ interface KitCtx {
   demo: boolean;
   refresh: () => Promise<void>;
   activate: (code: string) => Promise<{ ok: boolean; msg: string }>;
+  names: Record<string, string>;                         // shared with the desktop
+  pos: Record<string, { lat: number; lon: number }>;     // shared with the desktop
+  setShared: (k: SharedKey, v: any) => void;
 }
 const Ctx = createContext<KitCtx | null>(null);
 export const useKit = () => useContext(Ctx)!;
 
 const cacheKey = (email: string) => "gv.kit:" + email;
-const POLL_MS = 60_000, LAN_MS = 30_000;
+const stateKey = (email: string) => "gv.state:" + email;
+const POLL_MS = 60_000, LAN_MS = 30_000, RELAY_MS = 60_000;
 
 export function KitProvider({ children }: { children: React.ReactNode }) {
   const { user, demo } = useAuth();
@@ -50,13 +60,29 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
   const [loading, setLoading] = useState(false);
   const first = useRef(true);
   const busy = useRef(false);
+  const [shared, setSharedState] = useState<Shared>({});
+  const sharedRef = useRef<Shared>({});
+  const relayAt = useRef<Record<string, number>>({});
+  const pushT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const putShared = useCallback((st: Shared) => {
+    sharedRef.current = st; setSharedState(st);
+    if (email) AsyncStorage.setItem(stateKey(email), JSON.stringify(st)).catch(() => {});
+  }, [email]);
 
   // A different account (or none): forget everything, then load its cache.
   useEffect(() => {
     first.current = true;
     setStatus({ known: false, activated: false, kit: null, since: null });
     setHubs([]); setReadings([]); setLan({}); setFetchedAt(0); setError("");
+    sharedRef.current = {}; setSharedState({}); relayAt.current = {};
     if (!email) return;
+    // Shared settings; tag positions placed before sync existed are shared as the oldest version.
+    Promise.all([AsyncStorage.getItem(stateKey(email)), AsyncStorage.getItem("gv.pos:" + email)]).then(([st, oldPos]) => {
+      let v: Shared = {};
+      try { v = st ? JSON.parse(st) : {}; } catch {}
+      if (!v.pos && oldPos) { try { const p = JSON.parse(oldPos); if (p && Object.keys(p).length) v.pos = { v: p, at: 1, synced: 0 }; } catch {} }
+      sharedRef.current = v; setSharedState(v);
+    }).catch(() => {});
     AsyncStorage.getItem(cacheKey(email)).then(s => {
       if (!s) return;
       try {
@@ -88,6 +114,7 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       first.current = false;
+      await syncShared();
       const now = Date.now();
       const hs: Hub[] = (r.j.hubs || []).filter((h: Hub) => h.hub && h.hub !== "hub-000000");
       let merged: Reading[] = [];
@@ -105,16 +132,46 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
     } finally {
       busy.current = false; setLoading(false);
     }
-  }, [user, demo]);
+  }, [user, demo, syncShared]);
+
+  /* Push this phone's unsent setting changes, then take the account's newer ones. */
+  const syncShared = useCallback(async () => {
+    if (!user || demo) return;
+    const pend = pendingShared(sharedRef.current);
+    const r = Object.keys(pend).length
+      ? await api("/field/state", { method: "PUT", body: { by: "phone", changes: pend }, session: user.session })
+      : await api("/field/state", { session: user.session });
+    if (r.status !== 200 || !r.j || !r.j.state) return;
+    const m = mergeShared(sharedRef.current, r.j.state);
+    putShared(m.next);
+  }, [user, demo, putShared]);
+
+  const setShared = useCallback((k: SharedKey, v: any) => {
+    const now = Date.now();
+    putShared({ ...sharedRef.current, [k]: { v, at: now, synced: 0, by: "phone" } });
+    if (pushT.current) clearTimeout(pushT.current);
+    pushT.current = setTimeout(() => { syncShared(); }, 1500);
+  }, [putShared, syncShared]);
 
   const pollLan = useCallback(async () => {
     if (demo) return;
     for (const h of hubs) {
       if (!h.lan_ip || !h.lan_token) continue;
       const info = await lanDevices(h.lan_ip, h.lan_token);
-      if (info && info.hub === h.hub) setLan(old => ({ ...old, [h.hub]: { at: Date.now(), info } }));
+      if (!info || info.hub !== h.hub) continue;
+      setLan(old => ({ ...old, [h.hub]: { at: Date.now(), info } }));
+      /* Pass the Hub's own view on to the account, so the desktop and other
+         phones on other networks see it too. Needs the internet (mobile
+         data, or the Hub's Wi-Fi having it); when there is none it fails
+         quietly and is tried again next time. */
+      if (user && Date.now() - (relayAt.current[h.hub] || 0) >= RELAY_MS) {
+        const { ip, ...rest } = info as LanInfo & { lan_token?: string };
+        delete (rest as any).lan_token;
+        const r = await api("/field/relay", { method: "POST", body: { hub: h.hub, via: "phone-wifi", info: rest }, session: user.session });
+        if (r.status === 201) relayAt.current[h.hub] = Date.now();
+      }
     }
-  }, [hubs, demo]);
+  }, [hubs, demo, user]);
 
   // Every minute while the app is in front; at once when it comes back.
   useEffect(() => {
@@ -155,10 +212,20 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
 
   // Demo: a fixed, clearly SIMULATED kit; nothing is fetched or sent.
   const demoData = useMemo(() => (demo ? demoKit() : null), [demo]);
+  const [demoPos, setDemoPos] = useState<Record<string, { lat: number; lon: number }>>({});   // demo positions stay on the phone, unsent
+
+  // Modules and Hubs removed in another app (or on this phone) stay off the screens.
+  const cut = shared.cut && shared.cut.v;
+  const shownReadings = useMemo(() => applyCut(readings, cut), [readings, cut]);
+  const shownHubs = useMemo(() => hubs.filter(h => !hubCut(h, cut)), [hubs, cut]);
+  const names = (shared.names && shared.names.v) || {};
+  const pos = (shared.pos && shared.pos.v) || {};
 
   const value: KitCtx = demoData
     ? { status: { known: true, activated: true, kit: "demo", since: null }, hubs: demoData.hubs, readings: demoData.readings,
-        lan: {}, fetchedAt: Date.now(), error: "", loading: false, demo: true, refresh: async () => {}, activate }
-    : { status, hubs, readings, lan, fetchedAt, error, loading, demo: false, refresh: pull, activate };
+        lan: {}, fetchedAt: Date.now(), error: "", loading: false, demo: true, refresh: async () => {}, activate,
+        names: {}, pos: demoPos, setShared: (k, v) => { if (k === "pos") setDemoPos(v || {}); } }
+    : { status, hubs: shownHubs, readings: shownReadings, lan, fetchedAt, error, loading, demo: false, refresh: pull, activate,
+        names, pos, setShared };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -130,5 +130,50 @@ check("signed in, it gives soil and no owner", r.status === 200 && Array.isArray
 r = await call("/field/sapling/ffffffffffff", { headers: auth("tok-b") });
 check("unknown sapling is 404", r.status === 404, r);
 
+// 7. Relay: an app forwards what it got from the Hub directly (USB, or the
+// Hub's Wi-Fi without internet), so the other apps see it from anywhere.
+const relay = (t, body) => call("/field/relay", { method: "POST", body: JSON.stringify(body), headers: auth(t) });
+const fresh = Date.now() - 30000;
+r = await relay("tok-a", { hub: "hub-a1b2c3", via: "desktop-usb",
+  info: { fw: "1.3.0", rssi: -61, queued: 4, devices: 2, max_dev: 48, time: true, key: true, list: [{ dev: "a0b1c2d3e4f5", kind: "tag", age_s: 40, vbat_mv: 3900 }, { dev: "bad", kind: "tag" }] },
+  readings: [
+    { dev: "a0b1c2d3e4f5", kind: "tag", seq: 200, ts: fresh, cal: true, vbat_mv: 3880, v: { soil_pct: [18, 25, 31] } },
+    { dev: "a0b1c2d3e4f5", kind: "tag", seq: 7, ts: now - 60000, cal: true, v: { soil_pct: [99, 99, 99] } },   // the Hub already uploaded this one
+    { dev: "a0b1c2d3e4f5", kind: "tag", seq: 201, ts: null, v: { soil_pct: [1, 1, 1] } },                     // no Hub clock: refused
+    { dev: "de000000a0a1", kind: "tag", seq: 1, ts: fresh, sim: true, v: { soil_pct: [5, 5, 5] } }             // demo data: refused
+  ] });
+check("relay stores the new reading and the Hub status, skips the rest", r.status === 201 && r.j.stored === 2 && r.j.skipped === 2 && r.j.status === true, r);
+r = await call("/field/latest", { headers: auth("tok-a") });
+const rel = r.j.readings.find(x => x.seq === 200);
+check("a relayed reading comes back labelled with how it arrived", rel && rel.via === "desktop-usb" && !("_via" in rel.v) && rel.v.soil_pct[0] === 18, rel);
+const orig = r.j.readings.find(x => x.seq === 7 && x.dev === "a0b1c2d3e4f5");
+check("a reading that arrives both ways is kept once, as the Hub sent it", r.j.readings.filter(x => x.seq === 7 && x.dev === "a0b1c2d3e4f5").length === 1 && orig.v.soil_pct[0] === 12.5 && !orig.via, orig);
+const hh = r.j.hubs.find(h => h.hub === "hub-a1b2c3");
+check("the Hub's status reaches the account with who heard it", hh.heard && hh.heard.via === "desktop-usb" && hh.heard.info.rssi === -61 && hh.heard.info.list.length === 1 && Date.now() - hh.heard.at < 60000, hh);
+check("relayed status does not pretend the Hub checked in itself", hh.last_seen !== hh.heard.at, hh);
+r = await relay("tok-b", { hub: "hub-a1b2c3", via: "phone-wifi", readings: [] });
+check("relay for a Hub on someone else's account is refused", r.status === 404, r);
+r = await relay("tok-a", { hub: "hub-a1b2c3", via: "carrier-pigeon" });
+check("relay needs a known route", r.status === 400, r);
+r = await call("/field/relay", { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } });
+check("relay needs sign-in", r.status === 401, r);
+
+// 8. Settings made in one app reach the others; the newest change wins.
+const put = (t, body) => call("/field/state", { method: "PUT", body: JSON.stringify(body), headers: auth(t) });
+const t0 = Date.now();
+r = await put("tok-a", { by: "phone", changes: { pos: { v: { a0b1c2d3e4f5: { lat: 23.1, lon: 72.6 } }, at: t0 }, names: { v: { a0b1c2d3e4f5: "Neem by the gate" }, at: t0 }, secret: { v: 1, at: t0 } } });
+check("settings saved; unknown keys ignored", r.status === 200 && r.j.state.pos.v.a0b1c2d3e4f5.lat === 23.1 && r.j.state.names.by === "phone" && !r.j.state.secret, r);
+r = await put("tok-a", { by: "desktop", changes: { names: { v: { a0b1c2d3e4f5: "older edit" }, at: t0 - 5000 } } });
+check("an older change does not overwrite a newer one", r.j.state.names.v.a0b1c2d3e4f5 === "Neem by the gate", r.j.state);
+r = await put("tok-a", { by: "desktop", changes: { names: { v: { a0b1c2d3e4f5: "Neem, north gate" }, at: t0 + 5000 } } });
+r = await call("/field/state", { headers: auth("tok-a") });
+check("a newer change wins and every app reads it", r.status === 200 && r.j.state.names.v.a0b1c2d3e4f5 === "Neem, north gate" && r.j.state.names.by === "desktop", r.j);
+r = await put("tok-a", { changes: { plan: { v: null, at: Date.now() + 9e9 } } });
+await new Promise(res => setTimeout(res, 5));
+r = await put("tok-a", { changes: { plan: { v: { ha: 2 }, at: Date.now() + 120e3 } } });
+check("a clock far in the future cannot lock a setting", r.j.state.plan.v && r.j.state.plan.v.ha === 2, r.j.state.plan);
+r = await call("/field/state", { headers: auth("tok-b") });
+check("another account sees none of these settings", r.status === 200 && Object.keys(r.j.state).length === 0, r.j);
+
 console.log(fails ? fails + " FAILED" : "all passed");
 process.exit(fails ? 1 : 0);

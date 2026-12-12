@@ -6,7 +6,7 @@ import { Pressable, RefreshControl, ScrollView, Text, View } from "react-native"
 import { router } from "expo-router";
 import { useAuth } from "@/lib/auth";
 import { useKit } from "@/lib/kitdata";
-import { Hub, KIND_NAME, ModuleState, ago, hubOnline, hubSeenMs, moduleConnected, moduleName, modulesOf, signalWord, when } from "@/lib/kit";
+import { Hub, KIND_NAME, LanInfo, ModuleState, VIA_WORD, ago, heardFresh, hubOnline, hubSeenMs, moduleConnected, moduleName, modulesOf, signalWord, when } from "@/lib/kit";
 import { Badge, Button, C, Card, Dot, Field, H, P, SimBanner, s } from "@/components/ui";
 
 export default function KitScreen() {
@@ -63,29 +63,33 @@ function HubCard({ h, mods, now }: { h: Hub; mods: ModuleState[]; now: number })
   const kit = useKit();
   const ld = kit.lan[h.hub] && now - kit.lan[h.hub].at < 90_000 ? kit.lan[h.hub] : null;
   const acct = hubOnline(h, now);
-  const on = acct || !!ld;
+  // The Hub's status as another app heard it directly (desktop by USB, or an app on its Wi-Fi), through the account.
+  const hd = !ld ? heardFresh(h, now) : null;
+  const on = acct || !!ld || !!hd;
   const seen = hubSeenMs(h);
-  const info = ld?.info;
-  const rssi = info ? info.rssi : h.rssi ?? null;
-  const queued = info ? info.queued : h.queued ?? null;
+  const info: Partial<LanInfo> | undefined = ld ? ld.info : hd ? hd.info : undefined;
+  const infoAt = ld ? ld.at : hd ? hd.at : 0;
+  const rssi = info && info.rssi != null ? info.rssi : h.rssi ?? null;
+  const queued = info && info.queued != null ? info.queued : h.queued ?? null;
   const fw = (info && info.fw) || h.fw || null;
   // The Hub's own module list on the same Wi-Fi; otherwise from readings.
   const listed = new Set<string>();
   const rows: React.ReactNode[] = [];
-  if (info) for (const x of info.list) {
+  const listVia = ld ? "the Hub's list, over Wi-Fi" : hd ? "the Hub's list, from " + VIA_WORD[hd.via] + " " + ago(hd.at, now) : "";
+  if (info && Array.isArray(info.list)) for (const x of info.list) {
     listed.add(x.dev);
     const m = mods.find(mm => mm.dev === x.dev);
-    const age = x.age_s + (now - ld!.at) / 1000;
-    rows.push(<ModuleRow key={x.dev} m={m} dev={x.dev} kind={x.kind} age={age} vbat={x.vbat_mv} now={now} via="the Hub's list, over Wi-Fi" />);
+    const age = (Number(x.age_s) || 0) + (now - infoAt) / 1000;
+    rows.push(<ModuleRow key={x.dev} m={m} dev={x.dev} kind={x.kind} age={age} vbat={x.vbat_mv} now={now} via={listVia} />);
   }
-  for (const m of mods) if (!listed.has(m.dev)) rows.push(<ModuleRow key={m.dev} m={m} now={now} via={m.sim ? "SIMULATED demo module" : "its last reading, from your account"} />);
+  for (const m of mods) if (!listed.has(m.dev)) rows.push(<ModuleRow key={m.dev} m={m} now={now} via={m.sim ? "SIMULATED demo module" : m.last.via ? "its last reading, relayed by " + VIA_WORD[m.last.via] : "its last reading, from your account"} />);
 
   return (
     <Card emphasis={on} style={!on ? { borderColor: C.off, borderWidth: 2 } : undefined}>
       <View style={[s.row, { flexWrap: "wrap" }]}>
         <Dot on={on} big />
         <Text style={{ fontWeight: "800", fontSize: 18, color: C.ink }}>Hub {h.hub}</Text>
-        {on ? <Badge text={ld ? "Online · same Wi-Fi" : "Online · via your account"} tone="ok" /> : <Badge text="Not connected" tone="off" />}
+        {on ? <Badge text={ld ? "Online · same Wi-Fi" : acct ? "Online · via your account" : "Online · seen by " + (hd!.via === "phone-wifi" ? "a phone" : "the desktop app")} tone="ok" /> : <Badge text="Not connected" tone="off" />}
         {kit.demo ? <Badge text="SIMULATED" tone="sim" /> : null}
       </View>
       <View style={{ marginTop: 8, gap: 3 }}>
@@ -93,7 +97,8 @@ function HubCard({ h, mods, now }: { h: Hub; mods: ModuleState[]; now: number })
         <Line k="Firmware" v={fw || "not reported"} />
         <Line k="Wi-Fi signal" v={rssi != null ? signalWord(rssi) + " (" + rssi + " dBm)" : "shown when this phone is on the Hub's Wi-Fi"} />
         <Line k="Queued readings" v={queued != null ? (queued ? queued + " waiting to upload" : "none, all uploaded") : "shown when this phone is on the Hub's Wi-Fi"} />
-        {info ? <Line k="Modules" v={info.devices + " of " + info.max_dev} /> : null}
+        {info && info.devices != null ? <Line k="Modules" v={info.devices + " of " + (info.max_dev || 48)} /> : null}
+        {hd ? <Line k="Status from" v={VIA_WORD[hd.via] + ", " + ago(hd.at, now)} /> : null}
       </View>
       {!on ? <P fine style={{ marginTop: 6 }}>The Hub has not checked in with your account for {seen ? ago(seen, now).replace(" ago", "") : "a while"}. Check its power and Wi-Fi.</P> : null}
       <View style={{ marginTop: 10, borderTopWidth: 1, borderTopColor: C.line, paddingTop: 6 }}>
@@ -119,7 +124,7 @@ function ModuleRow({ m, dev, kind, age, vbat, now, via }: { m?: ModuleState; dev
       style={({ pressed }) => [{ flexDirection: "row", gap: 10, paddingVertical: 8, alignItems: "center", opacity: pressed ? 0.6 : 1 }]}>
       <Dot on={on} />
       <View style={{ flex: 1 }}>
-        <Text style={{ fontWeight: "700", color: C.ink }}>{m ? moduleName(d, k, m.last) : (KIND_NAME[k as keyof typeof KIND_NAME] || "Module") + " " + d.slice(-4).toUpperCase()}</Text>
+        <Text style={{ fontWeight: "700", color: C.ink }}>{m ? moduleName(d, k, m.last, kit.names) : (KIND_NAME[k as keyof typeof KIND_NAME] || "Module") + " " + d.slice(-4).toUpperCase()}</Text>
         <Text style={{ fontSize: 12.5, color: on ? C.green : C.soft }}>{on ? "Connected" : "Not connected"} · {ageTxt}{v ? " · battery " + (v / 1000).toFixed(2) + " V" : ""}</Text>
         <Text style={{ fontSize: 11.5, color: C.soft }}>{via}</Text>
       </View>

@@ -27,7 +27,17 @@ export interface Reading {
   ai?: Record<string, any>;
   hub?: string;            // resolved hub name (hub-xxxxxx)
   sim?: boolean;           // demo data
+  via?: RelayVia;          // relayed by an app that heard the Hub directly (not uploaded by the Hub itself)
 }
+
+/** How an app that talked to the Hub directly passed on what it heard
+    (Worker POST /field/relay). */
+export type RelayVia = "desktop-usb" | "desktop-wifi" | "phone-wifi";
+export const VIA_WORD: Record<RelayVia, string> = {
+  "desktop-usb": "the desktop app, by USB",
+  "desktop-wifi": "the desktop app, on the Hub's Wi-Fi",
+  "phone-wifi": "the phone app, on the Hub's Wi-Fi"
+};
 
 export interface Hub {
   id: string;              // gvk-…
@@ -41,7 +51,15 @@ export interface Hub {
   // when present); older firmware only reports them on the local Wi-Fi.
   rssi?: number | null;
   queued?: number | null;
+  // The Hub's status as the last app that talked to it directly saw it
+  // (desktop over USB, or an app on the Hub's own Wi-Fi), through the account.
+  heard?: { at: number; via: RelayVia; info: Partial<LanInfo> } | null;
 }
+
+/** Status another app relayed counts for 10 minutes. */
+export const HEARD_MS = 10 * 60_000;
+export const heardFresh = (h: Hub, now: number) =>
+  h.heard && h.heard.at && h.heard.info && now - h.heard.at < HEARD_MS ? h.heard : null;
 
 /** What a Hub says about itself on the local Wi-Fi (GET /api/devices). */
 export interface LanInfo {
@@ -86,7 +104,9 @@ export function normKitCode(code: string): string | null {
   return n.length === 16 ? n : null;
 }
 export const shortId = (dev: string) => String(dev || "").slice(-4).toUpperCase();
-export function moduleName(dev: string, kind: Kind, last?: Reading | null) {
+export function moduleName(dev: string, kind: Kind, last?: Reading | null, names?: Record<string, string> | null) {
+  const own = names && typeof names[dev] === "string" && names[dev].trim();
+  if (own) return own;
   const k = kind === "tag" ? (last && last.v && last.v.has_t ? "Sapling Tag A" : "Sapling Tag") : KIND_NAME[kind] || "Module";
   return k + " " + shortId(dev);
 }
@@ -270,4 +290,52 @@ export function kitLocation(readings: Reading[]): { lat: number; lon: number; ts
     if (r.lat != null && r.lon != null && isFinite(r.lat) && isFinite(r.lon)) return { lat: r.lat, lon: r.lon, ts: r.ts, sim: !!r.sim };
   }
   return null;
+}
+
+
+/* ---------- kit settings shared through the account ----------
+   Worker GET/PUT /field/state. The phone shares the names people give
+   modules and where each Sapling Tag is on the map, with the desktop and
+   any other phone on the account; newest change wins, per setting. It also
+   honours modules and Hubs removed in another app ("cut"). */
+export const SHARED_KEYS = ["names", "pos", "cut"] as const;
+export type SharedKey = typeof SHARED_KEYS[number];
+export interface SharedEntry { v: any; at: number; synced: number; by?: string }
+export type Shared = Partial<Record<SharedKey, SharedEntry>>;
+export type RemoteState = Record<string, { v: any; at: number; by?: string | null }>;
+
+/** Apply what the account holds: a remote setting replaces the local one
+    only when it was changed later. Returns the new local state, whether
+    anything changed, and the local changes the account has not got yet. */
+export function mergeShared(local: Shared, remote: RemoteState | null | undefined) {
+  const next: Shared = { ...local };
+  let changed = false;
+  for (const k of SHARED_KEYS) {
+    const r = remote && remote[k], l = local[k];
+    if (r && typeof r.at === "number" && (!l || r.at > l.at)) {
+      next[k] = { v: r.v, at: r.at, synced: r.at, by: r.by || undefined };
+      changed = true;
+    } else if (r && l && r.at === l.at && l.synced !== l.at) {
+      next[k] = { ...l, synced: l.at };
+    }
+  }
+  return { next, changed, pending: pendingShared(next) };
+}
+export function pendingShared(st: Shared) {
+  const out: Record<string, { v: any; at: number }> = {};
+  for (const k of SHARED_KEYS) { const e = st[k]; if (e && e.at > (e.synced || 0)) out[k] = { v: e.v, at: e.at }; }
+  return out;
+}
+/** Readings of modules removed in another app, from before the removal, are left out. */
+export function applyCut(readings: Reading[], cut: Record<string, number> | null | undefined): Reading[] {
+  if (!cut || !Object.keys(cut).length) return readings;
+  const all = Number(cut["*"]) || 0;
+  return readings.filter(r => r.sim || r.ts >= Math.max(Number(cut[r.dev]) || 0, all));
+}
+export function hubCut(h: Hub, cut: Record<string, number> | null | undefined) {
+  if (!cut) return false;
+  const t = Math.max(Number(cut["hub:" + h.hub]) || 0, Number(cut["*"]) || 0);
+  if (!t) return false;
+  const back = Math.max(hubSeenMs(h), (h.heard && h.heard.at) || 0);
+  return back <= t;
 }

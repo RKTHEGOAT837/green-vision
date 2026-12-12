@@ -14887,18 +14887,147 @@ GV.field = (() => {
   const posMap = () => store.get(sk("pos"), {});
   const nameMap = () => store.get(sk("names"), {});
   const cutMap = () => store.get(sk("cut"), {});
+
+  /* ---------- one account, every app ----------
+     Two gaps closed here (Worker: /field/relay and /field/state).
+     1. What this app hears from the Hub DIRECTLY - over USB, or on the
+        Hub's own Wi-Fi when that Wi-Fi has no internet - used to stay on
+        this computer. It is now relayed to the account, so the phone (or
+        another computer) on any network sees the same readings and the
+        Hub's status. Relayed readings are labelled with how they arrived;
+        the Hub's clock is required so the account can tell them apart from
+        the same reading the Hub uploads itself. Demo data never goes.
+     2. The kit's settings people make here (module names, where each module
+        is, removed modules, the land plan, the kit location) are shared
+        with the phone app through the account: newest change wins, per
+        setting. Demo positions stay on this computer. */
+  const SYNC_KEYS = ["names", "pos", "cut", "plan", "loc"];
+  const VIA_WORD = { "desktop-usb": "the desktop app, by USB", "desktop-wifi": "the desktop app, on the Hub's Wi-Fi", "phone-wifi": "the phone app, on the Hub's Wi-Fi" };
+  let statePushT = 0;
+  const stAt = () => store.get(sk("stateAt"), {}) || {};
+  function kset(k, v) {
+    store.set(sk(k), v);
+    if (!SYNC_KEYS.includes(k) || !acct()) return;
+    const m = stAt(); m[k] = { at: Date.now(), synced: 0 }; store.set(sk("stateAt"), m);
+    clearTimeout(statePushT); statePushT = setTimeout(pushState, 1500);
+  }
+  const shareable = (k, v) => k === "pos" && v && typeof v === "object"
+    ? Object.fromEntries(Object.entries(v).filter(([d]) => !d.startsWith("de000000"))) : v;
+  async function pushState() {
+    if (!unlocked()) return;
+    const m = stAt(), changes = {};
+    for (const k of SYNC_KEYS) if (m[k] && m[k].at > (m[k].synced || 0)) changes[k] = { v: shareable(k, store.get(sk(k), null)), at: m[k].at };
+    if (!Object.keys(changes).length) return;
+    const r = await kitApi("/field/state", { method: "PUT", body: { by: "desktop", changes } });
+    if (r.status !== 200 || !r.j || !r.j.state) return;
+    const m2 = stAt();
+    for (const k of Object.keys(changes)) if (m2[k] && m2[k].at === changes[k].at) m2[k].synced = m2[k].at;
+    store.set(sk("stateAt"), m2);
+    applyState(r.j.state);
+  }
+  function applyState(state) {
+    if (!state || typeof state !== "object") return;
+    const m = stAt();
+    let changed = false, pend = false;
+    for (const k of SYNC_KEYS) {
+      const rem = state[k], mine = m[k];
+      if (rem && (!mine || rem.at > mine.at)) {
+        let v = rem.v;
+        if (k === "pos") {      // keep this computer's demo positions
+          const cur = store.get(sk("pos"), {}) || {};
+          v = Object.assign({}, v || {});
+          Object.keys(cur).forEach(d => { if (d.startsWith("de000000")) v[d] = cur[d]; });
+        }
+        store.set(sk(k), v);
+        m[k] = { at: rem.at, synced: rem.at, by: rem.by || "" };
+        if (k === "cut") applyCut(v || {});
+        changed = true;
+      } else if (!rem && !mine) {
+        // Set on this computer before sync existed: share it, as the oldest version.
+        const v = shareable(k, store.get(sk(k), null));
+        if (v != null && !(typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length)) { m[k] = { at: 1, synced: 0 }; pend = true; }
+      }
+    }
+    store.set(sk("stateAt"), m);
+    if (pend) { clearTimeout(statePushT); statePushT = setTimeout(pushState, 500); }
+    if (changed) { markSoon(); repaintSoon(); }
+  }
+  // Modules removed in another app: their older readings go here too.
+  function applyCut(c) {
+    const all = db(), t0 = c["*"] || 0;
+    let ch = false;
+    for (const d of Object.keys(all)) {
+      const t = Math.max(c[d] || 0, t0); if (!t) continue;
+      const e = all[d], n = e.rows.length;
+      e.rows = e.rows.filter(r => r.ts >= t);
+      if (e.rows.length !== n) ch = true;
+      if (!e.rows.length) { delete all[d]; ch = true; }
+    }
+    if (ch) save();
+  }
+  async function pullState() {
+    const r = await kitApi("/field/state");
+    if (r.status === 200 && r.j && r.j.state) applyState(r.j.state);
+  }
+
+  /* The relay queue: per Hub and route, kept on disk so a reading heard
+     while offline is sent when the internet is back. */
+  let relayQ = null, relayT = 0, relayKeepT = 0, relayBusy = false;
+  const relayInfoAt = {};
+  function rq() { if (!relayQ || relayQ.a !== acct()) relayQ = { a: acct(), q: store.get(sk("relayq"), {}) || {} }; return relayQ.q; }
+  const relayKeep = () => { clearTimeout(relayKeepT); const a = relayQ && relayQ.a, q = relayQ && relayQ.q; relayKeepT = setTimeout(() => { if (a) store.set("field.relayq:" + a, q); }, 800); };
+  const hubInfo = (h, list) => {
+    const o = Object.assign({}, h || {}); delete o.lan_token; delete o.t;
+    if (Array.isArray(list)) o.list = list;
+    return o;
+  };
+  function relayAdd(hub, via, reading, info) {
+    if (!acct() || !unlocked() || !/^hub-[0-9a-f]{6}$/.test(String(hub || "")) || hub === "hub-000000") return;
+    const q = rq(), key = hub + "|" + via, b = q[key] || (q[key] = { hub, via, rows: [] });
+    if (reading) { b.rows.push(reading); if (b.rows.length > 3000) b.rows.splice(0, b.rows.length - 3000); }
+    if (info) b.info = info;
+    relayKeep();
+    clearTimeout(relayT); relayT = setTimeout(flushRelay, reading ? 4000 : 1500);
+  }
+  async function flushRelay() {
+    if (relayBusy || !unlocked()) return;
+    relayBusy = true;
+    try {
+      const q = rq(), now = Date.now();
+      for (const key of Object.keys(q)) {
+        const b = q[key];
+        if (b.wait && now - b.wait < 60000) continue;
+        const sendInfo = !!b.info && now - (relayInfoAt[key] || 0) >= 60000;
+        if (!b.rows.length && !sendInfo) continue;
+        const rows = b.rows.slice(0, 100);
+        const r = await kitApi("/field/relay", { method: "POST", body: { hub: b.hub, via: b.via, info: sendInfo ? b.info : undefined, readings: rows } });
+        if (r.status === 201) {
+          b.rows.splice(0, rows.length); delete b.wait;
+          if (sendInfo) relayInfoAt[key] = Date.now();
+          F.relayAt = Date.now(); F.relayErr = "";
+          if (b.rows.length) { clearTimeout(relayT); relayT = setTimeout(flushRelay, 300); }
+        } else if (r.status === 404) {
+          // Not linked to this account yet (it links itself on USB): try again later.
+          b.wait = Date.now(); F.relayErr = "Hub " + b.hub + " is not linked to your account yet";
+        } else if (r.status === 400 || r.status === 413) {
+          delete q[key];
+        } else { F.relayErr = r.status ? "HTTP " + r.status : "offline"; break; }
+      }
+      relayKeep();
+    } finally { relayBusy = false; }
+  }
   function removeDevice(dev) {
     const all = db(); delete all[dev]; save();
-    const pm = posMap(); delete pm[dev]; store.set(sk("pos"), pm);
-    const nm = nameMap(); delete nm[dev]; store.set(sk("names"), nm);
-    const c = cutMap(); c[dev] = Date.now(); store.set(sk("cut"), c);
+    const pm = posMap(); delete pm[dev]; kset("pos", pm);
+    const nm = nameMap(); delete nm[dev]; kset("names", nm);
+    const c = cutMap(); c[dev] = Date.now(); kset("cut", c);
     markSoon(); repaintSoon();
   }
   function resetTab() {
     const all = db(); Object.keys(all).forEach(k => delete all[k]); save();
     store.set(sk("lan"), {}); LAN.ok = {}; LAN.err = {}; LAN.dev = {};
-    ["pos", "names", "plan", "loc", "hubwifi"].forEach(k => store.set(sk(k), k === "loc" || k === "plan" ? null : {}));
-    store.set(sk("cut"), { "*": Date.now() });
+    ["pos", "names", "plan", "loc", "hubwifi"].forEach(k => kset(k, k === "loc" || k === "plan" ? null : {}));
+    kset("cut", { "*": Date.now() });
     Object.assign(F, { show: null, addmod: null, setupOpen: false, cmp: null, lostWifi: null, sync: null });
     note("Field kit tab reset. Your kit activation, your account and the Hub itself are unchanged; new readings appear as they arrive.");
     markSoon(); repaintSoon();
@@ -15071,6 +15200,7 @@ GV.field = (() => {
       // The LAN token is remembered (for reading this Hub over Wi-Fi) and never shown.
       if (m.hub) rememberLan(m.hub, m.ip, m.lan_token);
       F.hub = Object.assign({}, m); delete F.hub.lan_token;
+      if (src === "usb" && m.hub) relayAdd(m.hub, "desktop-usb", null, hubInfo(F.hub, F.devicesAt ? F.devices : undefined));
       if (src === "usb" && F.connected && !F.replay) { try { window.gvPhoneApp && gvPhoneApp.onKit(m.hub); } catch (e) {} }
       /* Each Hub's Wi-Fi NAME (never the password) is remembered here, so if
          a Hub ever comes back without its Wi-Fi the app says so and fills
@@ -15103,7 +15233,11 @@ GV.field = (() => {
       repaintSoon(); return true;
     }
     if (m.t === "networks") { F.nets = Array.isArray(m.list) ? m.list.filter(x => x && x.ssid) : []; F.netsAt = Date.now(); F.scanning = false; repaintSoon(); return true; }
-    if (m.t === "devices") { F.devices = Array.isArray(m.list) ? m.list : []; F.devicesAt = Date.now(); repaintSoon(); return true; }
+    if (m.t === "devices") {
+      F.devices = Array.isArray(m.list) ? m.list : []; F.devicesAt = Date.now();
+      if (src === "usb" && F.hub && F.hub.hub) relayAdd(F.hub.hub, "desktop-usb", null, hubInfo(F.hub, F.devices));
+      repaintSoon(); return true;
+    }
     if (m.t === "ack") { if (m.msg) note((m.ok ? "Hub: " : m.cmd === "wifi" ? "Hub warning: " : "Hub refused: ") + m.msg); return true; }
     if (m.t === "replay_done") {
       const n = F.replay ? F.replay.n : 0;
@@ -15145,11 +15279,17 @@ GV.field = (() => {
     e.rows.push({ ts, hid: hid || undefined, hub: viaHub,
                   tsSrc: m.ts ? "hub" : m.late ? "arrival (the Hub's clock was not set when it measured this)" : (src === "cloud" ? "server" : "app"), seq: m.seq,
                   cal: !!m.cal, vbat: m.vbat_mv || 0, v: m.v, src,
+                  via: src === "cloud" && VIA_WORD[m.via] ? m.via : undefined,
                   ai: m.ai && typeof m.ai === "object" && !Array.isArray(m.ai) ? m.ai : undefined,
                   lat: isFinite(m.lat) ? +m.lat : undefined, lon: isFinite(m.lon) ? +m.lon : undefined });
     if (e.rows.length > 1 && e.rows[e.rows.length - 2].ts > ts) e.rows.sort((a, b) => a.ts - b.ts);
     const cap = CAP[m.kind] || 1000;
     if (e.rows.length > cap) e.rows.splice(0, e.rows.length - cap);
+    // Heard directly from the Hub, with the Hub's own time: share it with the account.
+    if ((src === "usb" || src === "wifi") && !e.sim && viaHub && m.ts > 1.6e12 && Number.isInteger(+m.seq))
+      relayAdd(viaHub, src === "usb" ? "desktop-usb" : "desktop-wifi", { dev: m.dev, kind: m.kind, seq: +m.seq, ts: +m.ts, cal: !!m.cal,
+        vbat_mv: m.vbat_mv | 0, v: m.v, ai: m.ai && typeof m.ai === "object" && !Array.isArray(m.ai) ? m.ai : undefined,
+        lat: isFinite(m.lat) ? +m.lat : undefined, lon: isFinite(m.lon) ? +m.lon : undefined });
     save(); repaintSoon(); markSoon();
     return true;
   }
@@ -15244,6 +15384,7 @@ GV.field = (() => {
     if (!force && Date.now() - F.cloudAt < 60000) return;
     const first = !F.cloudAt;
     F.cloudAt = Date.now();
+    pullState().catch(() => {});
     const r = await kitApi("/field/latest?days=" + (first || force ? 7 : 1));
     const j = r.j;
     if (r.status !== 200 || !j || !j.ok || !Array.isArray(j.readings)) return;
@@ -15253,7 +15394,8 @@ GV.field = (() => {
       rememberLan(h.hub, h.lan_ip, h.lan_token);
       if (h.id && h.hub) byId[h.id] = h.hub;
       const seen = +h.last_seen || 0;
-      if (h.hub) F.cloudHubs[h.hub] = { seen: seen && seen < 1e12 ? seen * 1000 : seen, fw: h.fw || "", at: Date.now() };
+      if (h.hub) F.cloudHubs[h.hub] = { seen: seen && seen < 1e12 ? seen * 1000 : seen, fw: h.fw || "", at: Date.now(),
+                                        heard: h.heard && h.heard.at && h.heard.info ? h.heard : null };
     });
     for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x, !x.hub && byId[x.device] ? { hub: byId[x.device] } : {}), "cloud");
   }
@@ -15333,7 +15475,7 @@ GV.field = (() => {
             const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 4000);
             const r = await fetch("http://" + host + "/api/devices", { headers: { "X-GV-Token": t.token }, signal: ctl.signal, cache: "no-store" });
             clearTimeout(to);
-            if (r.ok) { const d = await r.json(); if (d && d.hub === hub && Array.isArray(d.list)) LAN.dev[hub] = { at: Date.now(), j: d }; }
+            if (r.ok) { const d = await r.json(); if (d && d.hub === hub && Array.isArray(d.list)) { LAN.dev[hub] = { at: Date.now(), j: d }; relayAdd(hub, "desktop-wifi", null, hubInfo(d)); } }
             else if (r.status === 404) LAN.dev[hub] = { at: Date.now(), old: true };   // firmware before 1.2.2
           } catch (e) {}
         }
@@ -15380,7 +15522,7 @@ GV.field = (() => {
     const c = kitLoc() || (GV.aoi ? { lat: GV.aoi.lat, lon: GV.aoi.lon }
             : window.lastPoint ? { lat: window.lastPoint[0], lon: window.lastPoint[1] } : null);
     if (!c) { note("Click a place on the map first, so the demo kit has somewhere to stand"); return; }
-    if (!kitLoc()) store.set(sk("loc"), c);
+    if (!kitLoc()) kset("loc", c);
     const now = Date.now(), H = 3600e3, rnd = (a, b) => a + Math.random() * (b - a);
     let seq = 1;
     for (let k = 47; k >= 0; k--) {
@@ -15411,7 +15553,7 @@ GV.field = (() => {
     [["de000000a0a1", 0.0004, 0.0002], ["de000000a0b2", -0.0003, 0.0005], ["de000000a0e1", 0.0002, -0.0004]].forEach(([d, a, b]) => {
       if (!pm[d]) pm[d] = { lat: c.lat + a, lon: c.lon + b };
     });
-    store.set(sk("pos"), pm);
+    kset("pos", pm);
     note("Demo data added. It is marked SIMULATED everywhere and is never synced or used as a measurement.");
     drawMarkers(); repaintSoon();
   }
@@ -15419,7 +15561,7 @@ GV.field = (() => {
     const all = db();
     Object.keys(all).forEach(k => { if (all[k].sim) delete all[k]; });
     const pm = posMap(); Object.keys(pm).forEach(k => { if (k.startsWith("de000000")) delete pm[k]; });
-    store.set(sk("pos"), pm); save(); markSoon(); repaintSoon();
+    kset("pos", pm); save(); markSoon(); repaintSoon();
   }
 
   /* ---------- where things are ---------- */
@@ -15708,7 +15850,7 @@ GV.field = (() => {
     }
     return `<div class="gvf-card${st === "alert" ? " gvf-alert" : ""}">` +
       `<div class="gvf-h"><b>${esc(devName(dev, e))}</b>${badge}</div>` +
-      `<div class="gv-src">${esc(KIND[e.kind])} · ${shortId(dev)} · last report ${ago(last.ts)} (${when(last.ts)}, time from ${last.tsSrc})${batt} · via ${last.src === "cloud" ? "your account" : last.src === "sim" ? "demo" : last.src === "wifi" ? "Wi-Fi" : "USB"}</div>` +
+      `<div class="gv-src">${esc(KIND[e.kind])} · ${shortId(dev)} · last report ${ago(last.ts)} (${when(last.ts)}, time from ${last.tsSrc})${batt} · via ${last.src === "cloud" ? "your account" + (last.via ? " (relayed by " + VIA_WORD[last.via] + ", not signed by the Hub)" : "") : last.src === "sim" ? "demo" : last.src === "wifi" ? "Wi-Fi" : "USB"}</div>` +
       `<div class="mgrid" style="margin-top:8px">` +
         rows.map(r => metric(esc(r[0]), nf(r[1], r[2]) + " " + r[3], esc(r[4]), null)).join("") + `</div>` +
       (e.kind !== "pen" ? `<div class="gv-src" style="margin-top:6px">${e.kind === "node" ? "Dust" : "Driest probe"}, last ${series.filter(x => x != null).length} reports:</div>` + spark(series) : "") +
@@ -15742,7 +15884,7 @@ GV.field = (() => {
     return { hub, node, tag_a, tag_b, pen };
   }
   const planGet = () => store.get(sk("plan"), null);
-  const planSet = p => { store.set(sk("plan"), p); repaintSoon(); };
+  const planSet = p => { kset("plan", p); repaintSoon(); };
   function siteHa() {
     const p = GV.design && GV.design.plot;
     return p && p.area_m2 > 0 ? p.area_m2 / 10000 : null;
@@ -16007,12 +16149,15 @@ GV.field = (() => {
       // report, and checks in every 5 minutes when none do (firmware 1.2.3+).
       const ch = F.cloudHubs && F.cloudHubs[h];
       const acct = !!(ch && ch.seen && now - ch.seen < 7 * 60000);
-      const on = usb || wifi || acct;
-      const info = usb ? F.hub : ld ? ld.j : null;
+      // The Hub's status as another app (the phone, another computer) heard it directly, through the account.
+      const hd = !usb && !ld && ch && ch.heard && now - ch.heard.at < 10 * 60000 ? ch.heard : null;
+      const on = usb || wifi || acct || !!hd;
+      const info = usb ? F.hub : ld ? ld.j : hd ? hd.info : null;
       // Modules: the Hub's own list (USB or Wi-Fi), ages moved on to now.
       let list = null, via = "";
       if (usb && F.devicesAt) { list = (F.devices || []).map(x => Object.assign({}, x, { age_s: (+x.age_s || 0) + (now - F.devicesAt) / 1000 })); via = "the Hub's list, by USB"; }
       else if (ld) { list = ld.j.list.map(x => Object.assign({}, x, { age_s: (+x.age_s || 0) + (now - ld.at) / 1000 })); via = "the Hub's list, over Wi-Fi"; }
+      else if (hd && Array.isArray(hd.info.list)) { list = hd.info.list.map(x => Object.assign({}, x, { age_s: (+x.age_s || 0) + (now - hd.at) / 1000 })); via = "the Hub's list, from " + (VIA_WORD[hd.via] || "another app") + " " + ago(hd.at); }
       let mods = (list || []).map(x => modCard(x.dev, x.kind, x.age_s, x.vbat_mv, via));
       // Modules this app has readings from (via this Hub) that the list did not name.
       real.forEach(d => {
@@ -16023,14 +16168,15 @@ GV.field = (() => {
       });
       const pills = (usb ? `<span class="gvf-pill">USB</span>` : "") + (wifi ? `<span class="gvf-pill">Wi-Fi${host ? " · " + esc(host) : ""}</span>` : "") +
         (acct && !usb && !wifi ? `<span class="gvf-pill">Online · via your account</span>` : "") +
+        (hd && !acct && !wifi ? `<span class="gvf-pill">Online · seen by ${esc(hd.via === "phone-wifi" ? "the phone app" : "the desktop app elsewhere")}</span>` : "") +
         (on ? "" : `<span class="gvf-pill off">Not connected</span>`);
-      const rssi = ld && isFinite(ld.j.rssi) ? ld.j.rssi : null;
+      const rssi = ld && isFinite(ld.j.rssi) ? ld.j.rssi : hd && isFinite(hd.info.rssi) && hd.info.rssi !== null ? hd.info.rssi : null;
       const sig = rssi == null ? "" : " · Wi-Fi signal " + (rssi > -60 ? "strong" : rssi > -72 ? "good" : rssi > -82 ? "weak" : "very weak") + " (" + rssi + " dBm)";
       const nMods = info && isFinite(info.devices) ? info.devices : mods.length;
       const sub = acct && !usb && !wifi && !info
         ? `Last check-in with your account ${esc(ago(ch.seen))}${ch.fw ? " · firmware " + esc(ch.fw) : ""}. Readings arrive from your account about once a minute; on the same Wi-Fi this app reads the Hub directly.`
         : on
-        ? `firmware ${esc((info && info.fw) || "?")} · ${nMods} of ${esc((info && info.max_dev) || 48)} modules${sig}${info && info.queued ? " · " + info.queued + " readings waiting to upload" : ""}`
+        ? `firmware ${esc((info && info.fw) || "?")} · ${nMods} of ${esc((info && info.max_dev) || 48)} modules${sig}${info && info.queued ? " · " + info.queued + " readings waiting to upload" : ""}${hd ? " · status from " + esc(VIA_WORD[hd.via] || "another app") + ", " + esc(ago(hd.at)) : ""}`
         : !ch && F.cloudAt
         ? `${LAN.ok[h] ? "Last heard over Wi-Fi " + esc(ago(LAN.ok[h])) + ". " : ""}<b>This Hub is not linked to your account</b>, so it does not upload and this app can only see it on the same Wi-Fi. Plug it in by USB once while signed in: it links itself, and from then on it shows here from any network.`
         : ch && ch.seen
@@ -16187,7 +16333,7 @@ GV.field = (() => {
         }
         if (f === "addmod") {
           const p = planGet(), k = el.dataset.k;
-          if (p) store.set(sk("plan"), { ...p, counts: { ...p.counts, [k]: (p.counts[k] || 0) + 1 } });
+          if (p) kset("plan", { ...p, counts: { ...p.counts, [k]: (p.counts[k] || 0) + 1 } });
           F.addmod = k; return repaintSoon();
         }
         if (f === "addmodclose") { F.addmod = null; return repaintSoon(); }
@@ -16213,14 +16359,14 @@ GV.field = (() => {
         if (f === "delhub") {
           const h = el.dataset.k;
           if (!window.confirm("Remove Hub " + h + " from this list?\n\nIt comes back by itself if it is plugged in by USB, answers on this Wi-Fi, or uploads to your account again.")) return;
-          const c = cutMap(); c["hub:" + h] = Date.now(); store.set(sk("cut"), c);
+          const c = cutMap(); c["hub:" + h] = Date.now(); kset("cut", c);
           const lm = store.get(sk("lan"), {}); delete lm[h]; store.set(sk("lan"), lm);
           delete LAN.ok[h]; delete LAN.err[h]; if (LAN.dev) delete LAN.dev[h];
           return repaintSoon();
         }
         if (f === "plandel") {
           if (!window.confirm("Delete your kit plan for this land?")) return;
-          store.set(sk("plan"), null); F.addmod = null; return repaintSoon();
+          kset("plan", null); F.addmod = null; return repaintSoon();
         }
         if (f === "resettab") {
           if (!window.confirm("Reset the Field kit tab?\n\nThis removes every Hub and device from the list, all stored readings, the kit plan, the kit location, names and map positions from this computer. Your account, kit activation and the Hub's own settings are kept. This cannot be undone.")) return;
@@ -16240,21 +16386,21 @@ GV.field = (() => {
         if (f === "loc") {
           const c = hereNow();
           if (!c) return note("Click the kit's place on the map first");
-          store.set(sk("loc"), c);
+          kset("loc", c);
           if (F.connected) await send({ cmd: "loc", lat: c.lat, lon: c.lon });
           markSoon(); return repaintSoon();
         }
         if (f === "place") {
           const c = hereNow();
           if (!c) return note("Click where the device is on the map first");
-          const pm = posMap(); pm[dev] = c; store.set(sk("pos"), pm);
+          const pm = posMap(); pm[dev] = c; kset("pos", pm);
           markSoon(); return repaintSoon();
         }
         if (f === "rename") {
           const nm = window.prompt("Name for this device (for example 'Neem by the gate')", devName(dev, db()[dev]));
           if (nm == null) return;
           const n = nameMap(); if (nm.trim()) n[dev] = nm.trim().slice(0, 40); else delete n[dev];
-          store.set(sk("names"), n); markSoon(); return repaintSoon();
+          kset("names", n); markSoon(); return repaintSoon();
         }
         if (f === "calib") {
           const what = el.dataset.what;
@@ -16669,6 +16815,8 @@ GV.field = (() => {
     if (F.connected && F.writer) send({ cmd: "devices" });
     pollLan();
     pullCloud(false);
+    flushRelay();
+    pushState();
   }
   function init() {
     hookReport(); onAuth(); markSoon();
@@ -16680,7 +16828,7 @@ GV.field = (() => {
            reportSection, areaBlock, compactionAt, accountBlock, activate, checkKit, unlocked, onAuth,
            openFlasher, closeFlasher, pollLan, pullCloud, rememberLan, METRIC, summary,
            setLayer: k => { F.show = k || null; markSoon(); repaintSoon(); },
-           state: F, _db: db, _lan: LAN };
+           state: F, _db: db, _lan: LAN, _sync: { flushRelay, pushState, pullState, kset } };
 })();
 
 GV.ui = {
