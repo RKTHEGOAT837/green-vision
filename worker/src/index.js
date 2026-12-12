@@ -2837,7 +2837,10 @@ async function handle(req) {
     if (path === "/field/state") {
       if (!(await fieldKitOf(email))) return NEEDS_ACTIVATION();
       if (method === "GET") return json(200, { ok: true, state: await fieldStateGet(email) });
-      if (method === "PUT") return await fieldStatePut(email, body);
+      if (method === "PUT") {
+        if (await hitLimit("state:" + email, 60e3, 30)) return json(429, { error: "too many changes; try again in a minute" });
+        return await fieldStatePut(email, body);
+      }
       return json(405, { error: "GET or PUT" });
     }
     // The phone app's planning assistant (worker/src/assistant.js): kit owners only.

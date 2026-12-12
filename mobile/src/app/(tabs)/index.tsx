@@ -113,6 +113,7 @@ function Line({ k, v }: { k: string; v: string }) {
 }
 
 function ModuleRow({ m, dev, kind, age, vbat, now, via }: { m?: ModuleState; dev?: string; kind?: any; age?: number; vbat?: number; now: number; via: string }) {
+  const kit = useKit();
   const d = m ? m.dev : dev!;
   const k = m ? m.kind : kind;
   const a = age != null ? age : m ? (now - m.last.ts) / 1000 : null;

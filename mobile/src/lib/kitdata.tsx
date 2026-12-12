@@ -95,6 +95,18 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
     });
   }, [email]);
 
+  /* Push this phone's unsent setting changes, then take the account's newer ones. */
+  const syncShared = useCallback(async () => {
+    if (!user || demo) return;
+    const pend = pendingShared(sharedRef.current);
+    const r = Object.keys(pend).length
+      ? await api("/field/state", { method: "PUT", body: { by: "phone", changes: pend }, session: user.session })
+      : await api("/field/state", { session: user.session });
+    if (r.status !== 200 || !r.j || !r.j.state) return;
+    const m = mergeShared(sharedRef.current, r.j.state);
+    putShared(m.next);
+  }, [user, demo, putShared]);
+
   const pull = useCallback(async () => {
     if (!user || demo || busy.current) return;
     busy.current = true; setLoading(true);
@@ -133,18 +145,6 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
       busy.current = false; setLoading(false);
     }
   }, [user, demo, syncShared]);
-
-  /* Push this phone's unsent setting changes, then take the account's newer ones. */
-  const syncShared = useCallback(async () => {
-    if (!user || demo) return;
-    const pend = pendingShared(sharedRef.current);
-    const r = Object.keys(pend).length
-      ? await api("/field/state", { method: "PUT", body: { by: "phone", changes: pend }, session: user.session })
-      : await api("/field/state", { session: user.session });
-    if (r.status !== 200 || !r.j || !r.j.state) return;
-    const m = mergeShared(sharedRef.current, r.j.state);
-    putShared(m.next);
-  }, [user, demo, putShared]);
 
   const setShared = useCallback((k: SharedKey, v: any) => {
     const now = Date.now();
