@@ -34,6 +34,18 @@ from typing import Any
 from urllib.parse import parse_qs
 
 
+class _Server(ThreadingHTTPServer):
+    """ThreadingHTTPServer with a listen queue that fits how the studio talks
+    to it. The stdlib default is 5: a sixth connection arriving while five
+    wait is refused outright on Windows (ECONNREFUSED, not queued), and the
+    studio opens far more than that at once - engine discovery, map tiles'
+    local lookups, the point report's parallel calls. Measured on 1.6.6 with
+    the stress test of 2026-12-12: 10 pings at once lost 4, 30 lost 21, and
+    every route behaved the same. With 128 the OS holds them until a worker
+    thread takes each one."""
+    request_queue_size = 128
+
+
 # --- the boot listener ---------------------------------------------------------
 #
 # Opened BEFORE the heavy imports below, when this file is run as the server.
@@ -125,7 +137,7 @@ def _boot_listen() -> None:
                 _send(self, 200, res)
 
     try:
-        httpd = ThreadingHTTPServer((a.host, a.port), BootHandler)
+        httpd = _Server((a.host, a.port), BootHandler)
     except OSError as exc:
         log.warning("boot listener could not bind %s:%d (%s); the engine will "
                     "try again once it has loaded", a.host, a.port, exc)
@@ -1918,7 +1930,7 @@ def main() -> None:
         httpd = _BOOT_HTTPD
         httpd.RequestHandlerClass = make_handler(registry)
     else:
-        httpd = ThreadingHTTPServer((args.host, args.port), make_handler(registry))
+        httpd = _Server((args.host, args.port), make_handler(registry))
     threading.Thread(target=_build_boot_city, name="boot-city", daemon=True).start()
     log.info("GreenGrid engine serving on http://%s:%d  (Ctrl+C to stop)", args.host, args.port)
     ready = [c["name"] for c in registry.summary() if c["ready"]]
