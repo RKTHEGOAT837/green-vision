@@ -40,6 +40,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from collections import OrderedDict
 from typing import Any, Iterable
 
 log = logging.getLogger(__name__)
@@ -768,28 +769,75 @@ def _pack_sources(index_path: Path) -> dict:
             "overture": [ov.name, ov.stat().st_size] if ov.is_file() else None}
 
 
+def _cell_cap() -> int:
+    """How many decoded cells to keep. GV_OSM_CELL_CACHE overrides; 0 or less
+    means no limit (the old behaviour)."""
+    try:
+        return int(os.environ.get("GV_OSM_CELL_CACHE") or 256)
+    except ValueError:
+        return 256
+
+
 class _LazyCells(dict):
     """grid[(y, x)] -> {kind: [records]}, read from the pack on first use.
 
     Only .get() is used by queries (LocalOSM._near), so that is the one
-    lookup that reads through. A cell is read once and then kept: the cells a
-    session touches are a few dozen, not the whole country."""
+    lookup that reads through.
 
-    def __init__(self, pack: "CellPack") -> None:
+    Decoded cells are kept, but only the most recently used `cap` of them.
+    The old comment here said a session touches "a few dozen" cells; it
+    touches far more. One area check (100 km2, 5.6 km radius) reads about
+    120-145 cells, and a decoded cell costs 1-2.2 MB of Python objects
+    against 50-110 KB on disk (measured 2026-12-12 with tracemalloc:
+    Ahmedabad 0.96 MB, Delhi 1.75, Chennai 2.06, Bengaluru 2.21 per cell).
+    Kept forever, map lookups in four cities took the 1.6.6 engine to
+    2.6 GB in use and 6.1 GB private on an 8 GB laptop, and none of it came
+    back. 256 holds two full area checks: about 250-560 MB of decoded
+    cells. Measured with the cap, 96 queries over 24 places in four cities
+    (point report and area check at each, every place visited twice): the
+    process grew 778 MB, peaking at 835 MB, and stayed there - more than the
+    cells alone because Python's allocator keeps some freed memory - instead
+    of growing with every new place. A dropped cell is read again from the
+    pack in 5-100 ms; nothing writes into a pack's cells, so the re-read is
+    the same answer."""
+
+    def __init__(self, pack: "CellPack", cap: int | None = None) -> None:
         super().__init__()
         self._pack = pack
+        self._cap = _cell_cap() if cap is None else cap
+        self._lru: "OrderedDict[Any, None]" = OrderedDict()
+        self._mu = threading.Lock()
+        self.reads = 0          # cells decoded from disk, for tests and logs
+        self.dropped = 0        # cells let go to stay under the cap
 
     def get(self, key, default=None):
-        try:
-            return dict.__getitem__(self, key)
-        except KeyError:
-            pass
+        with self._mu:
+            try:
+                v = dict.__getitem__(self, key)
+                self._lru.move_to_end(key)
+                return v
+            except KeyError:
+                pass
         ent = self._pack.table.get(key)
         if ent is None:
             return default
+        # Decode outside the lock: it is the slow part, and two threads
+        # decoding the same cell at once only costs one wasted read.
         v = self._pack.read(ent)
-        dict.__setitem__(self, key, v)
+        with self._mu:
+            self.reads += 1
+            dict.__setitem__(self, key, v)
+            self._lru[key] = None
+            self._lru.move_to_end(key)
+            while self._cap > 0 and len(self._lru) > self._cap:
+                old, _ = self._lru.popitem(last=False)
+                dict.pop(self, old, None)
+                self.dropped += 1
         return v
+
+    def held(self) -> int:
+        """Decoded cells currently in memory (len() is the pack's total)."""
+        return dict.__len__(self)
 
     def __len__(self) -> int:
         return len(self._pack.table)
