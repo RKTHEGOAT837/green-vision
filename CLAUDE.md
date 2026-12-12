@@ -12,7 +12,7 @@ It ships to:
 - **macOS:** beta zip, built only by CI;
 - **web:** GitHub Pages, a taster version without the engine.
 
-Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.6** (Windows, 2026-12-11, compulsory: the notice's `min` is 1.6.6; Mac stays on 1.6.3). Latest studio patch: **1.9.41** (min-app 1.6.6); the next patch is 1.9.42 or later, built on top of it. The next installer is **1.6.7**. Only the owner publishes installers; teammates build locally to test.
+Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.6** (Windows, 2026-12-11, compulsory: the notice's `min` is 1.6.6; Mac stays on 1.6.3). Latest studio patch: **1.9.42** (min-app 1.6.6, field kit sync across desktop and phones; Worker deployed 2026-12-12); the next patch is 1.9.43 or later, built on top of it. The next installer is **1.6.7**. Only the owner publishes installers; teammates build locally to test.
 
 - **Optional larger assistant model** (Qwen2.5 7B, about 4.5 GB, since 1.6.6) is downloaded on demand from the assistant's card, never bundled: NSIS cannot exceed 2 GB and 1.6.6 is about 1.59 GB.
 - **Building on another PC:** git lacks `desktop/engine/` (bundled Python, models, map data) and `data/osm/index.slim.jsonl.gz` + `index.cells.pack` (a matched pair). Get them from the owner's PC.
