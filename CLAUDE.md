@@ -12,7 +12,10 @@ It ships to:
 - **macOS:** beta zip, built only by CI;
 - **web:** GitHub Pages, a taster version without the engine.
 
-Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.2** (2026-10-21). Latest studio patch: **1.9.30**.
+Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.6** (Windows, 2026-12-11, compulsory: the notice's `min` is 1.6.6; Mac stays on 1.6.3). Latest studio patch: **1.9.41** (min-app 1.6.6); the next patch is 1.9.42 or later, built on top of it. The next installer is **1.6.7**. Only the owner publishes installers; teammates build locally to test.
+
+- **Optional larger assistant model** (Qwen2.5 7B, about 4.5 GB, since 1.6.6) is downloaded on demand from the assistant's card, never bundled: NSIS cannot exceed 2 GB and 1.6.6 is about 1.59 GB.
+- **Building on another PC:** git lacks `desktop/engine/` (bundled Python, models, map data) and `data/osm/index.slim.jsonl.gz` + `index.cells.pack` (a matched pair). Get them from the owner's PC.
 
 ## Standing rules from the owner (do not break)
 
@@ -113,7 +116,7 @@ Measured on the owner's laptop in 1.6.2:
   - Voice: Whisper-small INT8 (downloaded on demand).
   - Photos: InternVL2-1B INT4 (downloaded on demand).
   - Downloads go to `%LOCALAPPDATA%\Green Vision\engine\models\media` with SHA-256 checks and a `.complete` marker.
-- **Installer size:** NSIS cannot build an installer over 2 GB. 1.6.2 is 1.66 GB, which is why the media models are not bundled.
+- **Installer size:** NSIS cannot build an installer over 2 GB. 1.6.6 is about 1.59 GB, which is why the media models and the optional 7B assistant model are not bundled.
 - **Guardrails for the 1.5B writer:** it cannot reason reliably. Compute every judgement in JS and send 3–6 short facts with comparisons already stated in words. Use one worked example per task (`EXAMPLES` in `ai_tools.py`). The engine rejects ungrounded numbers, copied example names and off-topic replies.
 - **First photo check:** it compiles the vision model and can take more than 120 s, so the studio waits up to 300 s.
 
@@ -195,7 +198,6 @@ From 1.6.3, the first start of a new installer sets aside any patch made for the
 
 ## Known open items
 
-- The long-path junction fix (`desktop/engine.js`) is committed but not yet in an installer. It ships with the next installer, 1.6.3.
 - The Mac CI build has no cell pack (it is gitignored), so a Mac builds one on first start (about 4 minutes, once).
 - The web version depends on public map servers; when they are down it shows satellite estimates, not mapped buildings.
 - The Netlify web copy (`green-vision-india.netlify.app`) is stale because its build allowance is used up.
