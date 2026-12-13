@@ -882,12 +882,32 @@ async function sha256hex(s) {
 // One line of plain text: control characters (newlines included) become spaces.
 const shopLine = (v, max) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max + 1);
 
+/* Sliding-window limit: true when `key` has had `max` hits in `windowMs`.
+   One statement checks and records - a hit row is inserted only while the
+   window holds fewer than `max` - so it is atomic, and the database's own
+   count of inserted rows says whether this request was let in. It used to
+   read a list from kv, then write it back: requests arriving together all
+   read the same old list and all got through - 300 of 500 settings saves
+   against a limit of 30 a minute (stress test, 2026-12-12; 500 of 500 in
+   the test), and the same gap was open on admin sign-in tries and shop
+   orders. Counters kept in kv by the old code are not carried over: every
+   limit starts empty once, at deploy. */
+let rlReady = false;
 async function hitLimit(key, windowMs, max) {
   const now = Date.now();
-  const hits = ((await get(key)) || []).filter(t => now - t < windowMs);
-  if (hits.length >= max) return true;
-  await set(key, [...hits, now]);
-  return false;
+  if (!rlReady) {
+    await DB.batch([
+      DB.prepare("CREATE TABLE IF NOT EXISTS rate_hits (k TEXT NOT NULL, t INTEGER NOT NULL)"),
+      DB.prepare("CREATE INDEX IF NOT EXISTS rate_hits_kt ON rate_hits (k, t)")
+    ]);
+    rlReady = true;
+  }
+  const r = await DB.prepare(
+    "INSERT INTO rate_hits (k, t) SELECT ?, ? WHERE (SELECT COUNT(*) FROM rate_hits WHERE k = ? AND t > ?) < ?")
+    .bind(key, now, key, now - windowMs, max).run();
+  // The longest window is a day; trim older hits now and then.
+  if (Math.random() < 0.01) await DB.prepare("DELETE FROM rate_hits WHERE t < ?").bind(now - 2 * 864e5).run();
+  return !(r && r.meta && r.meta.changes === 1);
 }
 
 async function shopOrder(req, body) {

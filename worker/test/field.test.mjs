@@ -209,5 +209,25 @@ check("another account sees none of these settings", r.status === 200 && Object.
   check("a bad `after` falls back to the old answer", r.status === 200 && r.j.readings.length === 3000 && r.j.next === undefined, { len: r.j.readings && r.j.readings.length });
 }
 
+// ---- rate limits hold when requests arrive together ----
+{
+  sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'state:%'").run();
+  const codes = {};
+  await Promise.all(Array.from({ length: 500 }, (_, i) =>
+    call("/field/state", { method: "PUT", body: JSON.stringify({ by: "desktop", changes: { names: { v: { a0b1c2d3e4f5: "n" + i }, at: Date.now() } } }), headers: auth("tok-a") })
+      .then(x => { codes[x.status] = (codes[x.status] || 0) + 1; })));
+  check("500 settings saves at once: exactly 30 accepted (limit 30 a minute)", codes[200] === 30 && codes[429] === 470, codes);
+  // Hits older than the window stop counting.
+  sql.prepare("UPDATE rate_hits SET t = t - 61000 WHERE k LIKE 'state:%'").run();
+  r = await call("/field/state", { method: "PUT", body: JSON.stringify({ by: "phone", changes: { cut: { v: [], at: Date.now() } } }), headers: auth("tok-a") });
+  check("a minute later the limit has room again", r.status === 200, r.status);
+  sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'relay:%'").run();
+  const rc = {};
+  await Promise.all(Array.from({ length: 200 }, () =>
+    call("/field/relay", { method: "POST", body: JSON.stringify({ hub: "hub-a1b2c3", via: "desktop-usb", readings: [] }), headers: auth("tok-a") })
+      .then(x => { const k = x.status === 429 ? "429" : "ok"; rc[k] = (rc[k] || 0) + 1; })));
+  check("200 relays at once: exactly 60 let past the limit", rc.ok === 60 && rc["429"] === 140, rc);
+}
+
 console.log(fails ? fails + " FAILED" : "all passed");
 process.exit(fails ? 1 : 0);

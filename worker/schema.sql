@@ -71,3 +71,10 @@ CREATE TABLE IF NOT EXISTS field_state (
   by TEXT,                       -- desktop | phone | web
   PRIMARY KEY (owner, k)
 );
+
+-- Rate limits (hitLimit): one row per allowed hit. The Worker creates this on
+-- first use and inserts a row only while the window holds fewer than the
+-- limit, in one statement, so requests arriving together cannot all pass.
+-- Rows older than two days are trimmed now and then.
+CREATE TABLE IF NOT EXISTS rate_hits (k TEXT NOT NULL, t INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS rate_hits_kt ON rate_hits (k, t);
