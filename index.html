@@ -15411,19 +15411,40 @@ GV.field = (() => {
     const first = !F.cloudAt;
     F.cloudAt = Date.now();
     pullState().catch(() => {});
-    const r = await kitApi("/field/latest?days=" + (first || force ? 7 : 1));
-    const j = r.j;
-    if (r.status !== 200 || !j || !j.ok || !Array.isArray(j.readings)) return;
-    const byId = {};
-    F.cloudHubs = F.cloudHubs || {};
-    (j.hubs || []).forEach(h => {
-      rememberLan(h.hub, h.lan_ip, h.lan_token);
-      if (h.id && h.hub) byId[h.id] = h.hub;
-      const seen = +h.last_seen || 0;
-      if (h.hub) F.cloudHubs[h.hub] = { seen: seen && seen < 1e12 ? seen * 1000 : seen, fw: h.fw || "", at: Date.now(),
-                                        heard: h.heard && h.heard.at && h.heard.info ? h.heard : null };
-    });
-    for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x, !x.hub && byId[x.device] ? { hub: byId[x.device] } : {}), "cloud");
+    /* Paged by the row the account stored last (`after`), so the first pull
+       walks the whole week and every later one asks only for what is new.
+       The old request - newest 3,000 of 7 days, then of 1 day - lost most
+       of a full kit's week (4,608 readings a day; stress test 2026-12-12:
+       3,000 of 32,256), and its minute refresh was cut short too. Up to 12
+       pages (36,000 readings, a full kit's week) per pull; the rest follow a
+       minute later. A Worker without paging sends no `next`; then this falls
+       back to the old request for the rest of the session. */
+    const me = acct();
+    if (!F.cloudCur || F.cloudCur.acct !== me) F.cloudCur = { acct: me, id: 0, legacy: false };
+    const C = F.cloudCur;
+    for (let page = 0; page < 12; page++) {
+      const r = await kitApi(C.legacy ? "/field/latest?days=" + (first || force ? 7 : 1)
+                                      : "/field/latest?days=7&after=" + C.id);
+      const j = r.j;
+      if (r.status !== 200 || !j || !j.ok || !Array.isArray(j.readings)) return;
+      if (page === 0) {
+        F.cloudHubs = F.cloudHubs || {};
+        (j.hubs || []).forEach(h => {
+          rememberLan(h.hub, h.lan_ip, h.lan_token);
+          const seen = +h.last_seen || 0;
+          if (h.hub) F.cloudHubs[h.hub] = { seen: seen && seen < 1e12 ? seen * 1000 : seen, fw: h.fw || "", at: Date.now(),
+                                            heard: h.heard && h.heard.at && h.heard.info ? h.heard : null };
+        });
+        F.cloudById = {};
+        (j.hubs || []).forEach(h => { if (h.id && h.hub) F.cloudById[h.id] = h.hub; });
+      }
+      const byId = F.cloudById || {};
+      for (const x of j.readings) ingest(Object.assign({ t: "reading" }, x, !x.hub && byId[x.device] ? { hub: byId[x.device] } : {}), "cloud");
+      if (C.legacy || F.cloudCur !== C) return;
+      if (typeof j.next !== "number") { C.legacy = true; return; }
+      C.id = j.next;
+      if (!j.more) return;
+    }
   }
 
   /* ---------- the Hub on the same Wi-Fi or hotspot ----------

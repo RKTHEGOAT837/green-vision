@@ -59,6 +59,8 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const first = useRef(true);
+  // Where this phone is in the account's stored readings (see pull).
+  const cur = useRef<{ email: string; id: number; legacy: boolean } | null>(null);
   const busy = useRef(false);
   const [shared, setSharedState] = useState<Shared>({});
   const sharedRef = useRef<Shared>({});
@@ -119,18 +121,41 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
       const s: KitStatus = { known: true, activated: !!st.j.activated, kit: st.j.kit || null, since: st.j.since || null };
       setStatus(s);
       if (!s.activated) { setError(""); return; }
-      const days = first.current ? 7 : 1;
-      const r = await api("/field/latest?days=" + days, { session: user.session, timeoutMs: 30000 });
-      if (r.status !== 200 || !r.j || !Array.isArray(r.j.readings)) {
-        setError(r.status === 0 ? "Offline: showing what was fetched before." : "Could not fetch readings (HTTP " + r.status + ").");
-        return;
+      /* Paged by the row the account stored last (`after`): the first pull
+         walks the week, later ones fetch only what is new. The old request
+         (newest 3,000 of 7 days, then of 1 day) dropped most of a full kit's
+         week - 4,608 readings a day; stress test 2026-12-12: 3,000 of
+         32,256. Up to 12 pages a pull; a Worker without paging sends no
+         `next`, and then the old request is used for the rest of the run. */
+      if (!cur.current || cur.current.email !== user.email) cur.current = { email: user.email, id: 0, legacy: false };
+      const c = cur.current;
+      let r: Awaited<ReturnType<typeof api>> | null = null;
+      const got: Reading[] = [];
+      for (let page = 0; page < 12; page++) {
+        const days = first.current ? 7 : 1;
+        const p = await api(c.legacy ? "/field/latest?days=" + days : "/field/latest?days=7&after=" + c.id,
+                            { session: user.session, timeoutMs: 30000 });
+        if (p.status !== 200 || !p.j || !Array.isArray(p.j.readings)) {
+          if (page === 0) {
+            setError(p.status === 0 ? "Offline: showing what was fetched before." : "Could not fetch readings (HTTP " + p.status + ").");
+            return;
+          }
+          break;          // keep the pages already fetched; the rest come next time
+        }
+        if (page === 0) r = p;
+        got.push(...(p.j.readings as Reading[]));
+        if (c.legacy) break;
+        if (typeof p.j.next !== "number") { c.legacy = true; break; }
+        c.id = p.j.next;
+        if (!p.j.more) break;
       }
+      if (!r) return;
       first.current = false;
       await syncShared();
       const now = Date.now();
       const hs: Hub[] = (r.j.hubs || []).filter((h: Hub) => h.hub && h.hub !== "hub-000000");
       let merged: Reading[] = [];
-      setReadings(old => (merged = mergeReadings(old, r.j.readings as Reading[], now)));
+      setReadings(old => (merged = mergeReadings(old, got, now)));
       setHubs(hs);
       setFetchedAt(now);
       setError("");

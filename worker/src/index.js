@@ -707,10 +707,30 @@ function fieldRow(r) {
 async function fieldLatest(email, url) {
   await fieldEnsure();
   const days = Math.min(30, Math.max(1, Number(url.searchParams.get("days")) || 7));
-  const rows = (await DB.prepare(
-    "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
-    "WHERE d.owner = ? AND r.measured_at > ? ORDER BY r.measured_at DESC LIMIT 3000")
-    .bind(email, Date.now() - days * 864e5).all()).results || [];
+  /* Paging. Without `after` this is the old answer - the newest 3,000 in the
+     window - which a full kit (48 modules every 15 min, 4,608 a day) passes
+     in under a day, so a week's first pull showed only its last 16 hours and
+     even the once-a-minute 1-day refresh was cut short (stress test,
+     2026-12-12: 3,000 returned of 32,256 stored). With `after` (a row id,
+     0 to start) it walks the rows in the order they were stored, 3,000 at a
+     time, and says where to carry on. Stored order, not measured order, so a
+     reading relayed late from a Hub's log still arrives after the cursor
+     has passed its measured time. */
+  const afterRaw = url.searchParams.get("after");
+  const paged = afterRaw != null && /^\d{1,15}$/.test(afterRaw);
+  const PAGE = 3000;
+  const rows = (await (paged
+    ? DB.prepare(
+        "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
+        "WHERE d.owner = ? AND r.measured_at > ? AND r.id > ? ORDER BY r.id ASC LIMIT " + (PAGE + 1))
+        .bind(email, Date.now() - days * 864e5, Number(afterRaw))
+    : DB.prepare(
+        "SELECT r.* FROM field_readings r JOIN field_devices d ON r.device = d.id " +
+        "WHERE d.owner = ? AND r.measured_at > ? ORDER BY r.measured_at DESC LIMIT " + PAGE)
+        .bind(email, Date.now() - days * 864e5)).all()).results || [];
+  const more = paged && rows.length > PAGE;
+  if (more) rows.length = PAGE;
+  const next = paged ? (rows.length ? rows[rows.length - 1].id : Number(afterRaw)) : undefined;
   const hubs = (await DB.prepare("SELECT d.id, d.hub, d.fw, d.created, d.last_seen, d.lan_ip, d.lan_token, h.at AS heard_at, h.via AS heard_via, h.info AS heard_info" +
     " FROM field_devices d LEFT JOIN field_heard h ON h.device = d.id WHERE d.owner = ?").bind(email).all()).results || [];
   for (const h of hubs) {
@@ -722,7 +742,7 @@ async function fieldLatest(email, url) {
     h.heard = h.heard_at ? { at: h.heard_at, via: h.heard_via, info } : null;
     delete h.heard_at; delete h.heard_via; delete h.heard_info;
   }
-  return json(200, { ok: true, hubs, readings: rows.map(fieldRow) });
+  return json(200, { ok: true, hubs, readings: rows.map(fieldRow), ...(paged ? { more, next } : {}) });
 }
 
 /* ---------- field kit: one account, every app ----------

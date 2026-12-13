@@ -175,5 +175,39 @@ check("a clock far in the future cannot lock a setting", r.j.state.plan.v && r.j
 r = await call("/field/state", { headers: auth("tok-b") });
 check("another account sees none of these settings", r.status === 200 && Object.keys(r.j.state).length === 0, r.j);
 
+// ---- paging: a full kit's week is more than one answer ----
+{
+  const dev = sql.prepare("SELECT d.id FROM field_devices d WHERE d.owner = (SELECT owner FROM field_devices WHERE hub = 'hub-a1b2c3' LIMIT 1) AND d.hub = 'hub-a1b2c3'").get();
+  const before = sql.prepare("SELECT COUNT(*) n FROM field_readings WHERE device = ?").get(dev.id).n;
+  const ins = sql.prepare("INSERT INTO field_readings (device, dev, kind, seq, measured_at, ts_src, received, cal, raw_json) VALUES (?, ?, 'tag', ?, ?, 'hub', ?, 1, '{}')");
+  const t1 = Date.now();
+  sql.exec("BEGIN");
+  let n = 0;
+  // 48 modules every 15 minutes for 7 days = 32,256, the stress test's week
+  for (let t = t1 - 7 * 864e5 + 60000; t < t1; t += 15 * 60000)
+    for (let m = 0; m < 48; m++) { ins.run(dev.id, "c0ffee" + String(m).padStart(6, "0"), ++n, t + m * 1000, t1); }
+  sql.exec("COMMIT");
+  const total = before + n;
+  r = await call("/field/latest?days=7", { headers: auth("tok-a") });
+  check("without `after` the answer is unchanged (newest 3,000, no paging fields)", r.status === 200 && r.j.readings.length === 3000 && r.j.more === undefined && r.j.next === undefined, { len: r.j.readings && r.j.readings.length, more: r.j.more });
+  const seen = new Set(); let after = 0, pages = 0, last;
+  do {
+    last = await call("/field/latest?days=7&after=" + after, { headers: auth("tok-a") });
+    if (last.status !== 200) break;
+    for (const x of last.j.readings) seen.add(x.device + "|" + x.dev + "|" + x.seq + "|" + x.ts);
+    after = last.j.next; pages++;
+  } while (last.j.more && pages < 50);
+  check("paging with `after` returns every reading of the week once", seen.size === total && pages === Math.ceil(total / 3000), { seen: seen.size, total, pages });
+  r = await call("/field/latest?days=7&after=" + after, { headers: auth("tok-a") });
+  check("asking again from the end returns nothing new and keeps the cursor", r.status === 200 && r.j.readings.length === 0 && r.j.more === false && r.j.next === after, { len: r.j.readings.length, next: r.j.next, after });
+  ins.run(dev.id, "c0ffee000000", ++n, t1 - 3 * 864e5, Date.now());   // relayed late from a Hub's log
+  r = await call("/field/latest?days=7&after=" + after, { headers: auth("tok-a") });
+  check("a reading stored late with an old time still comes after the cursor", r.j.readings.length === 1 && r.j.readings[0].ts === t1 - 3 * 864e5, r.j.readings);
+  r = await call("/field/latest?days=7&after=0", { headers: auth("tok-b") });
+  check("paging never shows another account's readings", r.status !== 200 || r.j.readings.length === 0, { status: r.status, len: r.j && r.j.readings && r.j.readings.length });
+  r = await call("/field/latest?days=7&after=abc", { headers: auth("tok-a") });
+  check("a bad `after` falls back to the old answer", r.status === 200 && r.j.readings.length === 3000 && r.j.next === undefined, { len: r.j.readings && r.j.readings.length });
+}
+
 console.log(fails ? fails + " FAILED" : "all passed");
 process.exit(fails ? 1 : 0);
