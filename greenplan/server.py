@@ -753,6 +753,9 @@ class Engine:
 
     def recommend_point(self, body: dict[str, Any]) -> dict[str, Any]:
         """Species pick + justification for one clicked point, from the engine."""
+        far = _outside_india(body.get("lat"), body.get("lon"))
+        if far:
+            return far
         aqi = _num(body.get("aqi"), 90.0)
         # accept ndvi (0..1) directly, or a 0..100 "green"/canopy percentage
         ndvi = body.get("ndvi")
@@ -1140,6 +1143,9 @@ class Engine:
                       area_m2=None, lang="en", measured=None) -> dict[str, Any]:
         """Rank the KB for one location. Deterministic and explainable - every
         point of every score is attributable to a measured input."""
+        far = _outside_india(lat, lon)
+        if far:
+            return far
         prof = None
         if lat is not None and lon is not None:
             try:
@@ -1480,6 +1486,35 @@ def _measured_soil(m: Any) -> dict[str, Any] | None:
     src = str(m.get("source") or "Green Vision field kit")[:200]
     out["measured_source"] = src + ("" if out["measured_calibrated"] else " (uncalibrated)")
     return out
+
+
+# India's extent, generously: Indira Point (6.75 N) to the Karakoram
+# (37.1 N), Gujarat's west coast (68.1 E) to Arunachal (97.4 E). A rectangle,
+# so it also takes in parts of the neighbouring countries.
+_INDIA_BOX = (6.5, 68.0, 37.6, 97.5)      # min lat, min lon, max lat, max lon
+
+
+def _outside_india(lat: Any, lon: Any) -> dict[str, Any] | None:
+    """The answer for a point the species catalogue does not cover, or None.
+
+    The catalogue, its soil and rainfall rules and the city models are all
+    Indian; a point in Antarctica (stress test, 2026-12-12) got a normal
+    recommendation of Neem and Banyan after 13.8 s. A point without usable
+    coordinates is left to the caller, as before."""
+    try:
+        la, lo = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(la) and math.isfinite(lo)):
+        return None
+    a, b, c, d = _INDIA_BOX
+    if a <= la <= c and b <= lo <= d:
+        return None
+    return {"error": "outside the area Green Vision covers",
+            "outside_coverage": True,
+            "message": ("Planting advice and species are for India: the tree catalogue, "
+                        "soil and rainfall rules and city models are all Indian. "
+                        "This point (%.3f, %.3f) is outside that area." % (la, lo))}
 
 
 def _num(v: Any, default: float) -> float:

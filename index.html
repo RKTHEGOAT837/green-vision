@@ -3356,6 +3356,13 @@ async function engineNarrative(lat,lon,aqi,vegPct){
     },60000);
     if(r&&r.ok) j=await r.json();
   }catch(e){}
+  if(j&&j.outside_coverage&&seq===_narrSeq){
+    /* The engine covers India only (its tree catalogue, soil and rainfall
+       rules are Indian); say so rather than leave the block empty. */
+    const b0=$("#pNarr");
+    if(b0) b0.innerHTML='<div class="gv-src">'+esc(j.message||"Planting advice covers India only.")+'</div>';
+    return;
+  }
   if(!j||j.error||seq!==_narrSeq) return;
   const box=$("#pNarr");
   if(!box) return;
