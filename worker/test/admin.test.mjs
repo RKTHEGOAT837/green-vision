@@ -96,7 +96,7 @@ r = await call("/admin/auth/verify", { method: "POST", body: { email: OWNER, cod
 check("using the link spends the code too", r.status === 401, r);
 
 // Expiry.
-sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run();
+sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run(); try { sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'rladm:%'").run(); } catch (e) { /* not created yet */ }
 await call("/admin/auth/request", { method: "POST", body: { email: OWNER } });
 m = lastMail();
 const rec = kv("admcode:" + OWNER); putKv("admcode:" + OWNER, { ...rec, expires: Date.now() - 1 });
@@ -108,7 +108,7 @@ r = await call("/admin/auth/verify", { method: "POST", body: { link: linkOf(m) }
 check("an expired link is refused", r.status === 401, r);
 
 // Five wrong codes spend the request.
-sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run();
+sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run(); try { sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'rladm:%'").run(); } catch (e) { /* not created yet */ }
 await call("/admin/auth/request", { method: "POST", body: { email: OWNER } });
 m = lastMail();
 const wrong = codeOf(m) === "123456" ? "654321" : "123456";
@@ -117,19 +117,19 @@ r = await call("/admin/auth/verify", { method: "POST", body: { email: OWNER, cod
 check("after five wrong codes the right one no longer works", r.status === 401, r);
 
 // Rate limits.
-sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run();
+sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run(); try { sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'rladm:%'").run(); } catch (e) { /* not created yet */ }
 const n0 = sent.length;
 for (let i = 0; i < 3; i++) await call("/admin/auth/request", { method: "POST", body: { email: OWNER } });
 r = await call("/admin/auth/request", { method: "POST", body: { email: OWNER } });
 check("a fourth email in ten minutes is refused", r.status === 429 && sent.length === n0 + 3, r);
-sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run();
+sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run(); try { sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'rladm:%'").run(); } catch (e) { /* not created yet */ }
 for (let i = 0; i < 10; i++) await call("/admin/auth/request", { method: "POST", body: { email: "x" + i + "@example.com" }, ip: "203.0.113.9" });
 r = await call("/admin/auth/request", { method: "POST", body: { email: OWNER }, ip: "203.0.113.9" });
 check("an IP asking eleven times in an hour is refused", r.status === 429, r);
 for (let i = 0; i < 30; i++) await call("/admin/auth/verify", { method: "POST", body: { email: OWNER, code: "000001" }, ip: "203.0.113.10" });
 r = await call("/admin/auth/verify", { method: "POST", body: { email: OWNER, code: "000001" }, ip: "203.0.113.10" });
 check("an IP guessing thirty times in an hour is stopped", r.status === 429, r);
-sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run();
+sql.prepare("DELETE FROM kv WHERE k LIKE 'rladm:%'").run(); try { sql.prepare("DELETE FROM rate_hits WHERE k LIKE 'rladm:%'").run(); } catch (e) { /* not created yet */ }
 
 // ---- 2. Gate, whoami, status ----
 r = await call("/admin/status");

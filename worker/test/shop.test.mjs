@@ -12,10 +12,12 @@ function stmt(q, args = []) {
     bind: (...a) => stmt(q, a),
     run: async () => { const r = sql.prepare(q).run(...args); return { success: true, meta: { changes: r.changes } }; },
     first: async () => sql.prepare(q).get(...args) || null,
-    all: async () => ({ results: sql.prepare(q).all(...args) })
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    _exec: () => sql.prepare(q).run(...args)
   };
 }
-const DB = { prepare: q => stmt(q) };
+const DB = { prepare: q => stmt(q),
+  batch: async list => { sql.exec("BEGIN"); try { list.forEach(s => s._exec()); sql.exec("COMMIT"); } catch (e) { sql.exec("ROLLBACK"); throw e; } return []; } };
 const env = { DB, BREVO_KEY: "test-key-not-real", SENDER_EMAIL: "support@example.org" };
 
 const sent = [];
