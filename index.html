@@ -15004,7 +15004,28 @@ GV.field = (() => {
   }
 
   /* The relay queue: per Hub and route, kept on disk so a reading heard
-     while offline is sent when the internet is back. */
+     while offline is sent when the internet is back.
+
+     It holds references, [dev, seq, ts], not copies: the reading itself is
+     already in the store, and is looked up when it is sent. It held full
+     copies capped at 3,000 a Hub - under a day for a full kit (48 modules,
+     4,608 readings a day) - so a desktop offline for longer dropped the
+     oldest from the queue, never to reach the account, though it still had
+     them (stress test, 2026-12-12). A reference is about 35 bytes, so the
+     cap is now 40,000, more than a full kit's week. Entries queued by an
+     older studio (full copies) are still sent as they are. A reference
+     whose reading has left the store (module removed, or past the store's
+     own per-module cap) is skipped: there is nothing left to send. */
+  const RELAY_MAX = 40000;
+  function relayRow(x) {
+    if (!Array.isArray(x)) return x;                 // an older full copy
+    const e = db()[x[0]];
+    if (!e) return null;
+    const r = e.rows.find(r => r.ts === x[2] && +r.seq === x[1]);
+    if (!r) return null;
+    return { dev: x[0], kind: e.kind, seq: x[1], ts: x[2], cal: !!r.cal, vbat_mv: r.vbat | 0, v: r.v,
+             ai: r.ai, lat: r.lat, lon: r.lon };
+  }
   let relayQ = null, relayT = 0, relayKeepT = 0, relayBusy = false;
   const relayInfoAt = {};
   function rq() { if (!relayQ || relayQ.a !== acct()) relayQ = { a: acct(), q: store.get(sk("relayq"), {}) || {} }; return relayQ.q; }
@@ -15017,7 +15038,7 @@ GV.field = (() => {
   function relayAdd(hub, via, reading, info) {
     if (!acct() || !unlocked() || !/^hub-[0-9a-f]{6}$/.test(String(hub || "")) || hub === "hub-000000") return;
     const q = rq(), key = hub + "|" + via, b = q[key] || (q[key] = { hub, via, rows: [] });
-    if (reading) { b.rows.push(reading); if (b.rows.length > 3000) b.rows.splice(0, b.rows.length - 3000); }
+    if (reading) { b.rows.push([reading.dev, reading.seq, reading.ts]); if (b.rows.length > RELAY_MAX) b.rows.splice(0, b.rows.length - RELAY_MAX); }
     if (info) b.info = info;
     relayKeep();
     clearTimeout(relayT); relayT = setTimeout(flushRelay, reading ? 4000 : 1500);
@@ -15032,10 +15053,14 @@ GV.field = (() => {
         if (b.wait && now - b.wait < 60000) continue;
         const sendInfo = !!b.info && now - (relayInfoAt[key] || 0) >= 60000;
         if (!b.rows.length && !sendInfo) continue;
-        const rows = b.rows.slice(0, 100);
+        const take = b.rows.slice(0, 100);
+        const rows = take.map(relayRow).filter(Boolean);
+        if (!rows.length && !sendInfo) {           // all 100 gone from the store
+          b.rows.splice(0, take.length); clearTimeout(relayT); relayT = setTimeout(flushRelay, 50); continue;
+        }
         const r = await kitApi("/field/relay", { method: "POST", body: { hub: b.hub, via: b.via, info: sendInfo ? b.info : undefined, readings: rows } });
         if (r.status === 201) {
-          b.rows.splice(0, rows.length); delete b.wait;
+          b.rows.splice(0, take.length); delete b.wait;
           if (sendInfo) relayInfoAt[key] = Date.now();
           F.relayAt = Date.now(); F.relayErr = "";
           if (b.rows.length) { clearTimeout(relayT); relayT = setTimeout(flushRelay, 300); }
