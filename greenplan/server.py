@@ -34,6 +34,45 @@ from typing import Any
 from urllib.parse import parse_qs
 
 
+class _TooLarge(ValueError):
+    """A request body over its route's limit (answered 413)."""
+
+
+_DRAIN_MAX = 64 << 20       # past this, close instead of reading it to the end
+
+
+def _read_body(h: BaseHTTPRequestHandler, limit: int) -> bytes:
+    """The request body, at most `limit` bytes, or _TooLarge.
+
+    An oversized body is read and thrown away (up to _DRAIN_MAX) before the
+    413 goes out. Answering without reading it made Windows reset the socket
+    while the client was still sending, so the browser saw a dropped
+    connection instead of the reason (stress test 2026-12-12: a 5 MB post).
+    Beyond _DRAIN_MAX the connection is closed. A missing or bad
+    Content-Length is an empty body, as before."""
+    try:
+        n = int(h.headers.get("Content-Length") or 0)
+    except ValueError:
+        n = 0
+    if n <= 0:
+        return b""
+    if n > limit:
+        if n <= _DRAIN_MAX:
+            left = n
+            while left > 0:
+                chunk = h.rfile.read(min(left, 1 << 16))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        else:
+            h.close_connection = True
+        raise _TooLarge("request body too large: %d bytes, the limit here is %d" % (n, limit))
+    return h.rfile.read(n)
+
+
+_OSM_MAX_BODY = 256 << 10   # an Overpass query is a few hundred bytes
+
+
 class _Server(ThreadingHTTPServer):
     """ThreadingHTTPServer with a listen queue that fits how the studio talks
     to it. The stdlib default is 5: a sixth connection arriving while five
@@ -111,8 +150,11 @@ def _boot_listen() -> None:
                       {"Retry-After": "2"})
 
         def do_POST(self):
-            n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n).decode("utf-8", "replace") if n else ""
+            try:
+                raw = _read_body(self, _OSM_MAX_BODY).decode("utf-8", "replace")
+            except _TooLarge as exc:
+                _send(self, 413, {"error": str(exc)})
+                return
             if not self.path.startswith("/api/osm"):
                 _send(self, 503, {"error": "engine starting", "retry_after": 2},
                       {"Retry-After": "2"})
@@ -1733,18 +1775,13 @@ def make_handler(registry: CityRegistry):
         MAX_BODY = 1 << 20  # 1 MiB
 
         def _body(self) -> dict[str, Any]:
-            try:
-                n = int(self.headers.get("Content-Length", 0) or 0)
-            except ValueError:
-                n = 0
-            if n <= 0:
-                return {}
             # Voice clips and photos are posted to /api/ai as raw samples and
             # pixels, which is larger than any JSON question.
             limit = self.MAX_BODY * 4 if self.path.startswith("/api/ai/") else self.MAX_BODY
-            if n > limit:
-                raise ValueError("request body too large")
-            obj = json.loads(self.rfile.read(n) or b"{}")
+            raw = _read_body(self, limit)
+            if not raw:
+                return {}
+            obj = json.loads(raw or b"{}")
             return obj if isinstance(obj, dict) else {}
 
         def do_POST(self) -> None:  # noqa: N802
@@ -1759,7 +1796,11 @@ def make_handler(registry: CityRegistry):
             # worse than the rate limit it replaces.
             if path.startswith("/api/osm"):
                 try:
-                    raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode("utf-8", "replace")
+                    try:
+                        raw = _read_body(self, _OSM_MAX_BODY).decode("utf-8", "replace")
+                    except _TooLarge as exc:
+                        self._json({"error": str(exc)}, 413)
+                        return
                     ql = raw
                     if raw.startswith("data="):
                         from urllib.parse import unquote_plus
@@ -1863,6 +1904,8 @@ def make_handler(registry: CityRegistry):
                 return
             try:
                 self._json(fn(self._body()))
+            except _TooLarge as exc:
+                self._json({"error": str(exc)}, 413)
             except Exception as exc:  # keep the server alive on any bad request
                 log.warning("%s failed: %s", path, exc)
                 self._json({"error": str(exc)}, 400)
