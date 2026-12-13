@@ -19,7 +19,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { api, lanDevices } from "./api";
+import { api, ApiResult, lanDevices } from "./api";
 import { useAuth } from "./auth";
 import { demoKit } from "./demo";
 import { type Hub, type LanInfo, type Reading, type Shared, type SharedKey, applyCut, hubCut, mergeReadings, mergeShared, normKitCode, pendingShared } from "./kit";
@@ -129,7 +129,7 @@ export function KitProvider({ children }: { children: React.ReactNode }) {
          `next`, and then the old request is used for the rest of the run. */
       if (!cur.current || cur.current.email !== user.email) cur.current = { email: user.email, id: 0, legacy: false };
       const c = cur.current;
-      let r: Awaited<ReturnType<typeof api>> | null = null;
+      let r: ApiResult | null = null;
       const got: Reading[] = [];
       for (let page = 0; page < 12; page++) {
         const days = first.current ? 7 : 1;
