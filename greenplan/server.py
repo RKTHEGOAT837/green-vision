@@ -1973,6 +1973,32 @@ def main() -> None:
         except Exception as exc:
             log.warning("boot city failed to build (%s); it will be retried "
                         "on the first request that needs it", exc)
+        # Then every other ready city, one at a time. A city's engine was
+        # built by the first request that needed it: 1.4-4.2 s for that
+        # click, and up to 30 s while several loaded at once (stress test,
+        # 2026-12-12) - forecasting each zone and ranking, from the city's
+        # own data files, nothing that depends on the click. Built here it
+        # is ready before anyone clicks: 8.3 s in all for the four other
+        # ready cities on an i3 laptop, adding 6 MB. registry.engine() takes
+        # the city's lock, so a request for a city being built waits for
+        # that build rather than starting a second. GV_WARM_CITIES=0 turns
+        # this off.
+        if os.environ.get("GV_WARM_CITIES", "1") == "0":
+            return
+        t0 = _time.time()
+        done = []
+        for c in registry.summary():
+            if not c["ready"] or c["loaded"]:
+                continue
+            try:
+                registry.engine(c["slug"])
+                done.append(c["slug"])
+            except Exception as exc:
+                log.warning("could not prepare %s in advance (%s); it will be "
+                            "built on its first request", c["name"], exc)
+            _time.sleep(0.2)        # leave the GIL to requests between cities
+        if done:
+            log.info("cities ready in advance: %s (%.1f s)", ", ".join(done), _time.time() - t0)
 
     # Every ready city's centre is a focus for the local OSM index, so map
     # features work in all of them rather than only the one the server booted
