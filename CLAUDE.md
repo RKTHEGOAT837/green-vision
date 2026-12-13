@@ -12,7 +12,7 @@ It ships to:
 - **macOS:** beta zip, built only by CI;
 - **web:** GitHub Pages, a taster version without the engine.
 
-Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.6** (Windows, 2026-12-11, compulsory: the notice's `min` is 1.6.6; Mac stays on 1.6.3). Latest studio patch: **1.9.42** (min-app 1.6.6, field kit sync across desktop and phones; Worker deployed 2026-12-12); the next patch is 1.9.43 or later, built on top of it. The next installer is **1.6.7**. Only the owner publishes installers; teammates build locally to test.
+Owner: Rishabh Khara (signs in with kaushal@drivingcomfort.in on this PC). Current release: **1.6.7** (Windows, 2026-12-13, compulsory: the notice's `min` is 1.6.7; Mac stays on 1.6.3). It carries Nevaan's stress-test fixes and the installer close-step fix. Latest studio patch: **1.9.43** (min-app 1.6.6, built from the same studio as 1.6.7). The next patch is 1.9.44 or later, built from 1.6.7's studio with `--min-app 1.6.7`. Worker last deployed 2026-12-13 (field relay/state, paged `/field/latest?after=`, atomic rate limits in `rate_hits`). The next installer is **1.6.8**. Only the owner publishes installers; teammates build locally to test.
 
 - **Optional larger assistant model** (Qwen2.5 7B, about 4.5 GB, since 1.6.6) is downloaded on demand from the assistant's card, never bundled: NSIS cannot exceed 2 GB and 1.6.6 is about 1.59 GB.
 - **Building on another PC:** git lacks `desktop/engine/` (bundled Python, models, map data) and `data/osm/index.slim.jsonl.gz` + `index.cells.pack` (a matched pair). Get them from the owner's PC.
@@ -62,6 +62,10 @@ Ignored and large, so never commit them: `data/osm/*.jsonl.gz`, `*.pbf`, `*.pack
 - It answers `/api/ping` and `/api/osm` at once and returns 503 for everything else.
 - `main()` then swaps in the real handler on the same socket (`httpd.RequestHandlerClass = …`).
 - The boot city builds on a background thread. `/api/health` blocks until the city is ready; `/api/ping` never blocks.
+- After boot it builds the other ready cities in the background (log: "cities ready in advance"), so a first click in a new city answers in milliseconds.
+- OpenVINO telemetry is blocked (`greenplan/__init__.py` makes `openvino_telemetry` unimportable, so OpenVINO uses `openvino.tools.ovc.telemetry_stub`): nothing is sent on engine start.
+- At most 256 decoded map cells are kept (`GV_OSM_CELL_CACHE`), so memory stays flat. Oversized requests get 413; map queries are limited to 256 KB.
+- Points outside India get "outside the area Green Vision covers". Inside the India rectangle the studio sends `country_code`, `region` and `region_code` from its place lookup; with none (offline or older studio) the rectangle decides.
 
 ### Engine discovery (studio `aProbe`)
 
@@ -98,6 +102,7 @@ Ignored and large, so never commit them: `data/osm/*.jsonl.gz`, `*.pbf`, `*.pack
 - `desktop/engine.js` runs the engine through a junction at `%APPDATA%\Green Vision\e` and copies `openvino_tokenizers.dll` to `%APPDATA%\Green Vision\ovt`.
 - It points both `OV_TOKENIZER_PREBUILD_EXTENSION_PATH` and `OPENVINO_TOKENIZERS_PATH_GENAI` at that copy.
 - This is committed after 1.6.2 and ships with the **next installer**.
+- **Installer close step** (`customCheckAppRunning` in `desktop/build/installer.nsh`, `Stop-GreenVision` in `scripts/install-windows.ps1`): match the engine by its command line (`python.exe` running `greenplan.server`), never only by its folder. Past 110 characters it runs from `%APPDATA%\Green Vision\e`, and the install folder may have any name; matching by folder missed it, and the old uninstaller failed with "Failed to uninstall old application files: 2" (fixed in 1.6.7).
 
 Measured on the owner's laptop in 1.6.2:
 
@@ -122,6 +127,7 @@ Measured on the owner's laptop in 1.6.2:
 
 ## Field kit (hardware readings, added 2026-12-07)
 
+- **Storage:** the studio keeps field-kit readings in IndexedDB `gv-field` (since 1.9.43 / 1.6.7), not localStorage, whose ~5 MB could not hold a full kit. The old localStorage copy is merged once, then removed.
 - **Firmware:** `field-kit/` (PlatformIO; also builds with arduino-cli). One env per module: `hub`, `node`, `tag_a`, `tag_b`, `pen`, plus `native` for tests. The pin maps come from `GreenVision Techfest/3d_design/kit/make_circuits.py`. Flash steps, calibration and the bench checklist are in `field-kit/README.md`.
 - **Data path:** modules → ESP-NOW (packed structs + CRC16, `lib/gvkit/gv_packet.h`) → Hub. From the Hub it goes three ways:
   - USB JSON lines (115200 baud) → studio `GV.field` (Web Serial);
