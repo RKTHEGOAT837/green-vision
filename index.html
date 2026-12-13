@@ -3139,7 +3139,7 @@ function cpcbSubIndex(kind, conc) {
     const [cLo, cHi] = br[i], [iLo, iHi] = CPCB_BANDS[i];
     if (conc <= cHi || i === br.length - 1) {
       const span = cHi - cLo;
-      const frac = span > 0 ? (conc - cLo) / span : 0;
+      const frac = span > 0 ? Math.max(0, Math.min(1, (conc - cLo) / span)) : 0;
       return Math.round(iLo + frac * (iHi - iLo));
     }
   }
@@ -10178,7 +10178,7 @@ function drawStudioPanel() {
       <div class="gv-or3d"><span>or plan in 2D on the real map</span></div>
       <div class="gv-plotstart">
         <h4>Mark your plot on the map</h4>
-        <p>Click corners around the ground, then close the shape. Cost and review follow its area.</p>
+        <p>Click at least three corners, then press Enter or double-click to finish. Press Esc to cancel. Cost and review follow its area.</p>
         <div class="gv-plotstart-btns">
           <button class="gv-btn gv-btn-primary" id="gvDrawPlot">Draw the plot</button>
           <button class="gv-btn gv-btn-ghost" id="gvQuickPlot">Drop a ${
@@ -11318,7 +11318,7 @@ function computeCost(d, ctx) {
   // whole project by the tree count would charge each tree for the
   // toilet block, which is how "trees cost a lakh each" numbers happen.
   const estTree = nTrees ? (cats["Establishment (3 yr)"] || 0) * clamp(nTrees * 3000 / Math.max(totalWaterL, 1), 0, 1) : 0;
-  const treeAttrib = (treeDirect + estTree) * (1 + R.contingency + R.design_fee) * (1 + R.gst);
+  const treeAttrib = (treeDirect + estTree) * (1 + R.contingency + R.design_fee) * (1 + gstRate);
 
   /* A share cannot exceed the whole. If it does, the attribution is reading
      something it should not - which is exactly how this line came to report
@@ -12281,7 +12281,7 @@ function drawCostPanel(keep) {
     <div class="gv-total">
       <span class="gv-total-lab">Estimated cost to build</span>
       <div class="gv-total-amt">${inr(c.grand)}</div>
-      <div class="gv-total-sub">${inrFull(c.grand)} \u00B7 ${inrFull(round(c.per_m2))}/m&sup2;${c.nTrees ? " \u00B7 " + inrFull(round(c.per_tree)) + " per tree planted" : ""}</div>
+      <div class="gv-total-sub">${inrFull(c.grand)} \u00B7 ${inrFull(round(c.per_m2))}/m&sup2;${c.nTrees ? " \u00B7 " + inrFull(round(c.per_tree)) + " attributable per tree (excludes shared costs)" : ""}</div>
       ${gvLandHeadline(c)}
     ${c.overage_m2 > 1 ? `<div class="gv-overage">The surfaces in this design cover <b>${fmt(round(c.surfaced_m2))} m&sup2;</b> inside a <b>${fmt(round(c.area))} m&sup2;</b> plot — ${fmt(round(c.overage_m2))} m&sup2; more than fits. The cost below includes all of it, so either the plot or the layout needs adjusting before this is quoted.</div>` : ""}
     </div>
@@ -12652,7 +12652,7 @@ function drawReviewPanel() {
          measured, the same way the assistant labels its own prose. -->
     <div class="gv-aix" id="gvAix">
       <button class="gv-mini" id="gvAixGo">Explain this in plain words</button>
-      <span class="gv-aixsub">Read by the model on this machine, from the twelve results above.
+      <span class="gv-aixsub">Read by the model on this machine, from the checks shown below.
       The score stays theirs, not its.</span>
     </div>
 
@@ -12738,7 +12738,7 @@ function drawReviewPanel() {
     </div>
 
     <div class="gv-prov-note">
-      The score and the flaws are ${prov("modelled", "rules applied to your geometry")} — twelve rules applied to the geometry you drew and the site's own measured air, rainfall and canopy.
+      The score and the flaws are ${prov("modelled", "rules applied to your geometry")} — thirteen rules applied to the geometry you drew and the site's own measured air, rainfall and canopy.
       Everything under "In ${p.years} years" is ${prov("projected", "no data exists to check it")}: growth curves and survival rates carried forward, with nothing to check them against, exactly as the engine labels its own long-range output UNVALIDATED.
       <br><br>${r.familyNote} And the review cannot see soil chemistry, drainage, buried services, ownership or access — a strong score means the planting logic holds, not that the site is buildable.
     </div>
@@ -15981,17 +15981,17 @@ GV.field = (() => {
     if (kind === "node") {
       if (a.air_band) out.push("air: " + a.air_band + " (CPCB band, dust estimate)");
       if (a.dust_unusual) out.push("dust unusual for this site");
-      if (isFinite(a.wbgt_1h)) out.push("WBGT in 1 h about " + nf(a.wbgt_1h, 1) + " °C" + (a.heat_1h ? " (heat limit)" : ""));
+      if (a.wbgt_1h != null && isFinite(a.wbgt_1h)) out.push("WBGT in 1 h about " + nf(a.wbgt_1h, 1) + " °C" + (a.heat_1h ? " (heat limit)" : ""));
     }
-    if ((kind === "node" || kind === "tag") && isFinite(a.water_in_h)) out.push("soil reaches 20 % in about " + hrs(a.water_in_h));
+    if ((kind === "node" || kind === "tag") && a.water_in_h != null && isFinite(a.water_in_h)) out.push("soil reaches 20 % in about " + hrs(a.water_in_h));
     if (kind === "tag" && a.need && a.need !== "ok") out.push(a.need === "now" ? "water now" : "water soon");
     if (kind === "pen") {
       if (a.compaction) out.push("compaction: " + a.compaction);
       if (a.stone) out.push("stone or root strike in this push");
-      if (isFinite(a.layer_frac)) out.push("hard layer about " + Math.round(a.layer_frac * 100) + "% into the push");
+      if (a.layer_frac != null && isFinite(a.layer_frac)) out.push("hard layer about " + Math.round(a.layer_frac * 100) + "% into the push");
       if (a.valid === false) out.push("push not usable");
     }
-    if (isFinite(a.batt_days)) out.push("battery about " + hrs(a.batt_days * 24) + " left");
+    if (a.batt_days != null && isFinite(a.batt_days)) out.push("battery about " + hrs(a.batt_days * 24) + " left");
     const f = FAULTS.filter(([b]) => (a.faults | 0) & b).map(x => x[1]);
     if (f.length) out.push("check: " + f.join(", "));
     return out.length ? `<div class="gv-src" style="margin-top:6px"><b>Hub analysis (estimate, learned on site):</b> ${esc(out.join(" · "))}</div>` : "";
@@ -16214,8 +16214,8 @@ GV.field = (() => {
       ["Air temperature", "°C", 1, pick("node", v => v.t_air_c), "temperature_2m", W, OM, 2, "AHT20"],
       ["Humidity", "%", 0, pick("node", v => v.rh_pct), "relative_humidity_2m", W, OM, 10, "AHT20"],
       ["Air pressure", "hPa", 0, pick("node", v => v.p_hpa), "surface_pressure", W, OM, 4, "BMP280"],
-      ["Dust vs PM2.5", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm2_5", A, OA, 20, "GP2Y1010, all dust (estimate)"],
-      ["Dust vs PM10", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm10", A, OA, 25, "GP2Y1010, all dust (estimate)"],
+      ["Dust vs PM2.5", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm2_5", A, OA, null, "GP2Y1010, all dust (estimate)"],
+      ["Dust vs PM10", "µg/m³", 0, pick("node", v => v.dust_ugm3), "pm10", A, OA, null, "GP2Y1010, all dust (estimate)"],
       ["Light vs sunshine", "lux", 0, pick("node", v => v.lux), "shortwave_radiation", W, OM + ", W/m² × 120", null, "BH1750", x => x * 120],
       ["Soil temperature", "°C", 1, pick("tag", v => v.has_t ? v.t_soil_c : null), "soil_temperature_0cm", W, OS, 3, "DS18B20"],
       ["Soil wetness", "%", 0, pick("tag", v => mean(v.soil_pct)) || pick("node", v => v.soil_pct), "soil_moisture_0_to_1cm", W, OS + ", water content", null, "capacitive probes (index 0–100)", x => x * 100]
@@ -16233,7 +16233,7 @@ GV.field = (() => {
           const ok = Math.abs(d) <= tol; if (ok) agree++;
           diff = (d >= 0 ? "+" : "−") + nf(Math.abs(d), dp);
           verdict = ok ? `<span class="gvf-pill" style="background:rgba(18,185,129,.16)">agrees</span>` : `<span class="gvf-pill off">differs</span>`;
-        } else verdict = `<span class="gv-src">different scales: compare the trend</span>`;
+        } else verdict = `<span class="gv-src">different measures; not an accuracy test</span>`;
       } else verdict = `<span class="gv-src">${F.cmpBusy || !F.cmp ? "loading…" : "no data for that hour"}</span>`;
       rows.push(`<tr><td><b>${esc(lbl)}</b><br><span class="gv-src">${esc(sensor)}</span></td>` +
         `<td>${nf(k.x, dp)} ${esc(unit)}<br><span class="gv-src">${k.sim ? '<b style="color:#e5484d">SIMULATED</b> · ' : ""}${esc(devName(k.dev, k.e))} · ${esc(when(k.ts))}</span></td>` +
@@ -16246,7 +16246,7 @@ GV.field = (() => {
       `Model figures cover a grid square kilometres wide; the kit measures one spot, so a gap is normal and is why measuring on site matters.` +
       (compared ? ` <b>${agree} of ${compared}</b> comparable readings agree within the usual margin.` : "") + `</p>` +
       `<div style="overflow-x:auto"><table class="gvf-cmp"><thead><tr><th>Measure</th><th>Field kit</th><th>Open data</th><th>Kit − open</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` +
-      `<p class="gv-src">Margins counted as agreeing: temperature ±2 °C, humidity ±10 %, pressure ±4 hPa (the model uses ground height, so a few hPa is normal), dust ±20 µg/m³ against PM2.5 and ±25 against PM10 (the kit's dust sensor sees all particles and is uncalibrated unless zeroed), soil temperature ±3 °C. Light and soil wetness use different scales, so only their direction over time is comparable.</p></div>`;
+      `<p class="gv-src">Margins counted as agreeing: temperature ±2 °C, humidity ±10 %, pressure ±4 hPa (the model uses ground height, so a few hPa is normal), dust sees all particles and cannot establish agreement with PM2.5 or PM10, soil temperature ±3 °C. Light and soil wetness use different scales, so only their direction over time is comparable.</p></div>`;
   }
 
   function setupHtml(all) {
@@ -16441,7 +16441,6 @@ GV.field = (() => {
       (F.setupOpen ? ((F.connected || lanHubForSetup()) ? setupHtml(all)
         : `<div class="section"><h3>Setup &amp; test</h3><p class="gv-src">Connect the Hub by USB, or put this computer on the same Wi-Fi or hotspot as the Hub, to test its light, screen and buzzer and to calibrate the sensors.</p></div>`) : "") +
       statusHtml(all) +
-      compareHtml(all) +
       (F.connected && F.hub ? wifiHtml() : "") +
       planHtml(all) +
       `<div class="section"><h3>Show on the map</h3><div class="gvf-seg">` +
@@ -16451,7 +16450,8 @@ GV.field = (() => {
       `<div class="section"><h3>Devices</h3>` +
       (devs.length ? devs.map(d => deviceCard(d, all[d])).join("") : `<p class="gv-src">Nothing yet. Connect the Hub, or add demo data to see how this looks.</p>`) +
       `</div>` +
-      (F.connected && !F.setupOpen ? setupHtml(all) : ""), true);
+      (F.connected && !F.setupOpen ? setupHtml(all) : "") +
+      compareHtml(all), true);
     bind();
   }
   function bind() { bindIn(document.getElementById("gvDockBody")); }
