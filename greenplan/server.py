@@ -26,6 +26,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time as _time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -795,7 +796,8 @@ class Engine:
 
     def recommend_point(self, body: dict[str, Any]) -> dict[str, Any]:
         """Species pick + justification for one clicked point, from the engine."""
-        far = _outside_india(body.get("lat"), body.get("lon"))
+        far = _outside_india(body.get("lat"), body.get("lon"), body.get("country_code"),
+                             body.get("region"), body.get("region_code"))
         if far:
             return far
         aqi = _num(body.get("aqi"), 90.0)
@@ -1182,10 +1184,11 @@ class Engine:
 
     def match_species(self, lat=None, lon=None, aqi=None, canopy_pct=None,
                       rain_mm_yr=None, goal="park", limit=5,
-                      area_m2=None, lang="en", measured=None) -> dict[str, Any]:
+                      area_m2=None, lang="en", measured=None,
+                      country_code=None, region=None, region_code=None) -> dict[str, Any]:
         """Rank the KB for one location. Deterministic and explainable - every
         point of every score is attributable to a measured input."""
-        far = _outside_india(lat, lon)
+        far = _outside_india(lat, lon, country_code, region, region_code)
         if far:
             return far
         prof = None
@@ -1536,13 +1539,33 @@ def _measured_soil(m: Any) -> dict[str, Any] | None:
 _INDIA_BOX = (6.5, 68.0, 37.6, 97.5)      # min lat, min lon, max lat, max lon
 
 
-def _outside_india(lat: Any, lon: Any) -> dict[str, Any] | None:
+# Regions India claims whose map labels (OpenStreetMap/Nominatim) name
+# another country: Pakistan-administered Kashmir and Gilgit-Baltistan, Aksai
+# Chin, and Arunachal Pradesh. An Indian app does not refuse them. The
+# Pakistan-administered ones are recognised by Nominatim's ISO 3166-2 region
+# code (PK-JK, PK-GB; Islamabad is PK-IS), since a box around them would also
+# take in Islamabad and Sialkot, and region NAMES come in whatever language
+# the lookup answered in (Urdu without an Accept-Language) - the name match
+# below is only a fallback.
+_CLAIM_PK_CODES = {"PK-JK", "PK-GB"}
+_CLAIM_PK = re.compile(r"kashmir|gilgit|baltistan|کشمیر|گلگت|بلتستان|कश्मीर|गिलगित|बाल्टिस्तान", re.I)
+_CLAIM_CN = ((34.6, 77.8, 36.1, 80.4),      # Aksai Chin
+             (26.5, 91.5, 29.5, 97.5))      # Arunachal Pradesh
+
+
+def _outside_india(lat: Any, lon: Any, country_code: Any = None,
+                   region: Any = None, region_code: Any = None) -> dict[str, Any] | None:
     """The answer for a point the species catalogue does not cover, or None.
 
     The catalogue, its soil and rainfall rules and the city models are all
     Indian; a point in Antarctica (stress test, 2026-12-12) got a normal
     recommendation of Neem and Banyan after 13.8 s. A point without usable
-    coordinates is left to the caller, as before."""
+    coordinates is left to the caller, as before.
+
+    The rectangle alone also takes in Sri Lanka, Nepal, Bangladesh and parts
+    of Pakistan, so when the studio sends the country code of its place
+    lookup, anything but "in" is outside - except the claimed regions above.
+    Without a code (offline, older studio) the rectangle decides."""
     try:
         la, lo = float(lat), float(lon)
     except (TypeError, ValueError):
@@ -1551,7 +1574,14 @@ def _outside_india(lat: Any, lon: Any) -> dict[str, Any] | None:
         return None
     a, b, c, d = _INDIA_BOX
     if a <= la <= c and b <= lo <= d:
-        return None
+        cc = str(country_code or "").strip().lower()
+        if not re.fullmatch(r"[a-z]{2}", cc) or cc == "in":
+            return None
+        if cc == "pk" and (str(region_code or "").upper() in _CLAIM_PK_CODES
+                           or _CLAIM_PK.search(str(region or ""))):
+            return None
+        if cc == "cn" and any(y0 <= la <= y1 and x0 <= lo <= x1 for y0, x0, y1, x1 in _CLAIM_CN):
+            return None
     return {"error": "outside the area Green Vision covers",
             "outside_coverage": True,
             "message": ("Planting advice and species are for India: the tree catalogue, "
@@ -1886,6 +1916,8 @@ def make_handler(registry: CityRegistry):
                     canopy_pct=b.get("canopy_pct"), rain_mm_yr=b.get("rain_mm_yr"),
                     goal=str(b.get("goal") or "park"), limit=int(b.get("limit") or 5),
                     lang=i18n.normalise(b.get("lang")), measured=b.get("measured"),
+                    country_code=b.get("country_code"), region=b.get("region"),
+                    region_code=b.get("region_code"),
                 ),
                 "/api/ai/write": ai_tools.write,
                 "/api/ai/transcribe": ai_tools.transcribe,
