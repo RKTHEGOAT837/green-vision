@@ -3029,7 +3029,8 @@ async function reverseGeocode(lat,lon){
   const pn=placeNames(a);
   const name=[pn.locality,pn.city].filter(Boolean).join(", ")||
              (j.display_name||"").split(",").slice(0,2).join(", ");
-  return{name:name,city:pn.city,locality:pn.locality,state:a.state||"",country:a.country||"",cls:j.category||"",osmType:j.type||""};
+  return{name:name,city:pn.city,locality:pn.locality,state:a.state||"",country:a.country||"",
+         cc:String(a.country_code||"").toLowerCase(),iso:String(a["ISO3166-2-lvl4"]||""),cls:j.category||"",osmType:j.type||""};
 }
 async function getWeatherAir(lat,lon){
   const w=getJSON("https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+"&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,shortwave_radiation,cloud_cover&timezone=auto&forecast_days=1");
@@ -3314,7 +3315,7 @@ async function analyse(lat,lon){
   // pH and texture, plus the justification written off the trained panel.
   // Fire and forget — the panel above is already complete and correct if the
   // engine is not running.
-  engineNarrative(lat,lon,aqi,vegPct);
+  engineNarrative(lat,lon,aqi,vegPct,geo);
 
   return {s:{green,vegPct,aqi,temp},d:{geo,osm,wa,veg},place};
 }
@@ -3324,7 +3325,7 @@ window.analyse = analyse;
    when the engine is there to give it. Silent no-op otherwise: a page opened
    without the server still works, it just says less. */
 let _narrSeq = 0;
-async function engineNarrative(lat,lon,aqi,vegPct){
+async function engineNarrative(lat,lon,aqi,vegPct,geo){
   const seq = ++_narrSeq;
   let j=null;
   try{
@@ -3339,7 +3340,10 @@ async function engineNarrative(lat,lon,aqi,vegPct){
          sending it was the only reason the engine could not use it. */
       /* text:"later" - the species now, the AI-written reason after (see
          below). An engine older than this ignores it and answers as before. */
+      /* country_code from the place lookup, so the engine can tell Sri
+         Lanka or Nepal from India, which its rectangle cannot. */
       body:JSON.stringify({lat,lon,aqi:aqi==null?undefined:aqi,vegPct,text:"later",
+        country_code:(geo&&geo.cc)||undefined,region:(geo&&geo.state)||undefined,region_code:(geo&&geo.iso)||undefined,
         rain_mm_yr: (GV.ctx && GV.ctx.wa && GV.ctx.wa.climate &&
                      isFinite(GV.ctx.wa.climate.rain_mm_yr))
                     ? GV.ctx.wa.climate.rain_mm_yr : undefined,
@@ -10090,7 +10094,10 @@ async function engineSpeciesRanking(ctx, goal) {
     goal, limit: 40,
     area_m2: GV.design && GV.design.plot ? GV.design.plot.area_m2 : null,
     lang: (window.GVL && GVL.lang) || "en",
-    measured
+    measured,
+    country_code: (ctx && ctx.geo && ctx.geo.cc) || undefined,
+    region: (ctx && ctx.geo && ctx.geo.state) || undefined,
+    region_code: (ctx && ctx.geo && ctx.geo.iso) || undefined
   };
   const j = await getJSON(gvEngineUrl("/api/species"), {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -14907,14 +14914,93 @@ GV.field = (() => {
   const acct = () => ((GV.auth && GV.auth.user && GV.auth.user.email) || "").toLowerCase();
   const sk = n => "field." + n + ":" + acct();
   let D = null, Dacct = null, saveT = 0, paintT = 0, markT = 0;
+  /* Readings are kept in IndexedDB, not localStorage. localStorage holds
+     about 5 MB for the whole app, and a reading takes ~190 characters: a
+     full kit (48 modules at their CAP) is ~77,000 readings, ~14 MB. In the
+     2026-12-13 studio stress test the save then failed on every reading -
+     nothing was kept past a restart, and the only sign was the app-wide
+     "Storage full - export your design" message, while the designs were
+     being squeezed out of the same space. IndexedDB has hundreds of MB.
+     An older copy in localStorage is read once, merged and then removed. If
+     IndexedDB cannot be opened, localStorage is used as before. */
+  const RDB = (() => {
+    let p = null;
+    const open = () => p || (p = new Promise(res => {
+      try {
+        const r = indexedDB.open("gv-field", 1);
+        r.onupgradeneeded = () => r.result.createObjectStore("readings");
+        r.onsuccess = () => res(r.result);
+        r.onerror = r.onblocked = () => res(null);
+      } catch (e) { res(null); }
+    }));
+    const run = async (mode, fn) => {
+      const d = await open();
+      if (!d) return { ok: false };
+      return new Promise(res => {
+        try {
+          const t = d.transaction("readings", mode), q = fn(t.objectStore("readings"));
+          t.oncomplete = () => res({ ok: true, v: q.result });
+          t.onerror = t.onabort = () => res({ ok: false });
+        } catch (e) { res({ ok: false }); }
+      });
+    };
+    return { get: k => run("readonly", s => s.get(k)), put: (k, v) => run("readwrite", s => s.put(v, k)) };
+  })();
+  const Dload = {};        // account -> promise of the IndexedDB copy being merged in
+  const rowKey = r => r.hid || (r.seq + "@" + Math.round(r.ts / 120000));
+  function mergeSaved(d, saved) {
+    const cut = cutMap();
+    for (const dev of Object.keys(saved || {})) {
+      const s = saved[dev];
+      if (!s || !Array.isArray(s.rows)) continue;
+      const t = Math.max(cut[dev] || 0, cut["*"] || 0);
+      const keep = s.rows.filter(r => r && r.ts > t);
+      if (!keep.length) continue;
+      const e = d[dev];
+      if (!e) { d[dev] = Object.assign({}, s, { rows: keep }); continue; }
+      const have = new Set(e.rows.map(rowKey));
+      for (const r of keep) if (!have.has(rowKey(r))) e.rows.push(r);
+      e.rows.sort((a, b) => a.ts - b.ts);
+      const cap = CAP[e.kind] || 1000;
+      if (e.rows.length > cap) e.rows.splice(0, e.rows.length - cap);
+      if (s.sim) e.sim = true;
+    }
+  }
   const db = () => {
-    if (!D || Dacct !== acct()) { Dacct = acct(); D = (Dacct && store.get(sk("readings"), {})) || {}; }
+    if (!D || Dacct !== acct()) {
+      Dacct = acct(); D = (Dacct && store.get(sk("readings"), {})) || {};
+      const a = Dacct, d = D;
+      // Every time this account's readings are taken up again (the page
+      // opening, or signing back in after another account), not only once:
+      // after the first save they are no longer in localStorage.
+      if (a) Dload[a] = RDB.get("readings:" + a).then(r => {
+        if (r.ok && r.v && typeof r.v === "object" && Dacct === a && D === d) {
+          mergeSaved(d, r.v); repaintSoon(); markSoon();
+        }
+        return r.ok;
+      });
+    }
     return D;
   };
   const save = () => {
     const a = Dacct, d = D;
     clearTimeout(saveT);
-    saveT = setTimeout(() => { if (a) store.set("field.readings:" + a, d); }, 400);
+    saveT = setTimeout(async () => {
+      if (!a) return;
+      // Never write before the saved copy is merged, or it would be replaced
+      // by the smaller one this page started with.
+      const idb = await (Dload[a] || Promise.resolve(false));
+      if (idb && (await RDB.put("readings:" + a, d)).ok) {
+        try { localStorage.removeItem("gv.field.readings:" + a); } catch (e) {}
+        F.storeNote = "";
+        return;
+      }
+      try { localStorage.setItem("gv.field.readings:" + a, JSON.stringify(d)); F.storeNote = ""; }
+      catch (e) {
+        F.storeNote = "This computer's storage for kit readings is full, so the newest readings are kept only until the app closes. Readings that reached your account stay there.";
+        repaintSoon();
+      }
+    }, 400);
   };
   const kitLoc = () => store.get(sk("loc"), null);
   const posMap = () => store.get(sk("pos"), {});
@@ -16350,7 +16436,8 @@ GV.field = (() => {
       `</div>` +
       lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
-      (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") + `</div>` +
+      (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") +
+      (F.storeNote ? `<p class="gv-src"><b>${esc(F.storeNote)}</b></p>` : "") + `</div>` +
       (F.setupOpen ? ((F.connected || lanHubForSetup()) ? setupHtml(all)
         : `<div class="section"><h3>Setup &amp; test</h3><p class="gv-src">Connect the Hub by USB, or put this computer on the same Wi-Fi or hotspot as the Hub, to test its light, screen and buzzer and to calibrate the sensors.</p></div>`) : "") +
       statusHtml(all) +
