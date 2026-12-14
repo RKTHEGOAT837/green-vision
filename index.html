@@ -3412,7 +3412,7 @@ async function engineNarrative(lat,lon,aqi,vegPct,geo){
     if(seq!==_narrSeq) return;
     const w=$("#pNarrWait"); if(w) w.remove();
     const tx=$("#pNarrText"), src=$("#pNarrSrc");
-    if(res&&res.ok&&res.text&&tx&&src){
+    if(res&&res.ok&&res.text&&tx&&src && !/\b(bare|plantable|open ground|available land|buildable|ideal for planting|suitable site)\b/i.test(res.text)){
       tx.textContent=res.text;
       src.textContent="Species: Green Vision matcher (soil, rainfall, air quality). Reason AI-written by "+
         gvModelName(res.model||gvActiveLLM())+" via Intel OpenVINO on "+gvDeviceName(res.device)+
@@ -18440,7 +18440,7 @@ function builtPctFromBuf(buf, lat, lon, side) {
   if (x1 <= x0 || y1 <= y0) return null;
 
   const stride = Math.max(1, Math.floor(Math.min(x1 - x0, y1 - y0) / 48));
-  let n = 0, built = 0;
+  let n = 0, built = 0, dark = 0;
   for (let y = y0; y <= y1; y += stride) {
     for (let x = x0; x <= x1; x += stride) {
       const i = (y * W + x) * 4;
@@ -18448,6 +18448,8 @@ function builtPctFromBuf(buf, lat, lon, side) {
       const r = data[i], g = data[i + 1], b = data[i + 2];
       const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
       n++;
+      // Very dark imagery can be water or deep shadow. Conservatively reject, not classify as open soil.
+      if (mx < 70) { dark++; continue; }
       // green enough to be a leaf? then it is not a roof.
       if ((2 * g - r - b) > 22 && g > r + 6 && g > b + 4) continue;
       // warm and red-leaning: bare earth, dust, ploughed ground. Open.
@@ -18463,7 +18465,7 @@ function builtPctFromBuf(buf, lat, lon, side) {
       if ((mx - mn) / (mx || 1) < 0.20) built++;
     }
   }
-  return n >= 24 ? Math.round(100 * built / n) : null;
+  return n >= 24 ? Math.round(100 * Math.max(built, dark) / n) : null;
 }
 
 /* One buffer for a whole search, and a function that scores squares out of
@@ -27120,7 +27122,7 @@ async function setLang(code, remember) {
       if (items > 0 && !confirm(
             "Switching back to English reloads the page.\n\n" +
             "The " + items + " item" + (items === 1 ? "" : "s") +
-            " on your plot are autosaved and will be in History, but the map " +
+            " on your plot may be saved locally, but the map " +
             "goes back to the start screen.\n\nSwitch now?")) {
         return;
       }
