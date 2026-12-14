@@ -6156,6 +6156,9 @@ function prov(kind, extra, src) {
     projected: ["projected", "#8b5cf6"],
     absent:    ["no data",   "#94a3b8"]
   };
+  // Provider models, imagery classifications and catalogue rates are not on-site measurements.
+  const external = /open.?meteo|era5|imagery|basemap|openstreetmap|schedules|catalogue/i.test(String(src || ""));
+  if (kind === "measured" && external) kind = "modelled";
   const [txt, col] = map[kind] || map.absent;
   const chip = `<span class="gv-prov" style="--pc:${col}" title="${extra || ""}">${txt}</span>`;
   // Outside the pill, not inside it: the pill is `white-space:nowrap`, and a
@@ -10585,13 +10588,13 @@ async function quickPlot() {
     warnIfPlotOnBuildings(p, "it was placed without a check");
   }
   else if (p.imagery_only) toast("Sited from the satellite photo only \u2014 the map service is down, so check the plot before costing it");
-  else if (p.reason === "moved") toast("Moved " + p.moved_m + " m to clear buildings and roads");
+  else if (p.reason === "moved") toast("Moved " + p.moved_m + " m; verify water, ownership and ground on site");
   else if (p.reason === "shrunk") toast("Largest clear plot here: " + (p.area_m2 / 10000).toFixed(2) + " ha");
   else if (p.reason === "no_open_ground")
     toast("Unchecked plot — densely built here, move it by hand");
   else if (p.reason === "osm_unavailable")
     toast("Unchecked plot — the map service did not answer, so check it by hand");
-  else toast("Sited on open ground");
+  else toast("Candidate plot: verify water, ownership and ground on site");
 }
 
 // Draw a single item. Called once per placement (cheap) and in a loop by
@@ -17884,7 +17887,7 @@ function searchOpenSquare(lat, lon, area_m2, obstacles, opts) {
 }
 
 function squareRing(cLat, cLon, side) {
-  const halfLat = (side / 2) / 111320;
+  const halfLat = (side / 2) / 110574;
   const halfLon = (side / 2) / (111320 * Math.cos(cLat * Math.PI / 180));
   return [
     [cLat - halfLat, cLon - halfLon], [cLat - halfLat, cLon + halfLon],
@@ -18416,7 +18419,7 @@ function gvAsk2(opts) {
 function builtPctFromBuf(buf, lat, lon, side) {
   if (!buf || !buf.data || !buf.W) return null;
   const { data, W, H, z, xmin, ymin } = buf;
-  const halfLat = (side / 2) / 111320;
+  const halfLat = (side / 2) / 110574;
   const halfLon = (side / 2) / (111320 * Math.cos(lat * Math.PI / 180));
   const n2 = Math.pow(2, z);
   const pxOf = lonv => (((lonv + 180) / 360) * n2 - xmin) * 256;
@@ -18518,7 +18521,7 @@ GV.plantableAt = async function (lat, lon, side_m) {
   const side = side_m || 100;
   const px = await loadSitePixels(lat, lon, Math.max(300, side * 2));
   if (!px) return null;
-  const halfLat = (side / 2) / 111320;
+  const halfLat = (side / 2) / 110574;
   const halfLon = (side / 2) / (111320 * Math.cos(lat * Math.PI / 180));
   const f = plantableFraction(px, {
     s: lat - halfLat, n: lat + halfLat, w: lon - halfLon, e: lon + halfLon
@@ -22639,7 +22642,7 @@ function priForGoalHTML(props){
   const why = top === "aqi_worsening" ? "Air is the main pressure here, so favour the most pollution-tolerant species and a dense edge on the road side."
             : top === "ndvi_decline" ? "Green cover is falling here, so protecting the trees that remain is as important as planting new ones."
             : top === "low_green_cover" ? "There is very little green here now, so large-crowned shade trees give the biggest gain."
-            : top === "plantable_space" ? "There is room to plant here, so a larger planting is realistic."
+            : top === "plantable_space" ? "The vegetation proxy is low here; a site survey is needed to establish available planting ground."
             : "";
   let sp = [];
   try { sp = (GV.rankedSpecies(GV.ctx || {}, goal) || []).slice(0, 5).map(function(x){ return x.name; }); } catch (e) {}
