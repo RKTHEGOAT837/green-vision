@@ -13270,7 +13270,6 @@ function dayLabel(ts) {
 }
 
 async function drawHistory() {
-  if (gvAccountsPossible() && !GV.auth.isIn()) { dockBody(gvSignInPanel("history")); return; }
   const designs = store.get("designs", []);
   const byId = Object.fromEntries(designs.map(d => [d.id, d]));
   let cloudProjects = [];
@@ -16235,7 +16234,7 @@ GV.field = (() => {
           const d = k.x - o; compared++;
           const ok = Math.abs(d) <= tol; if (ok) agree++;
           diff = (d >= 0 ? "+" : "−") + nf(Math.abs(d), dp);
-          verdict = ok ? `<span class="gvf-pill" style="background:rgba(18,185,129,.16)">agrees</span>` : `<span class="gvf-pill off">differs</span>`;
+          verdict = ok ? `<span class="gvf-pill" style="background:rgba(18,185,129,.16)">within threshold</span>` : `<span class="gvf-pill off">differs</span>`;
         } else verdict = `<span class="gv-src">different measures; not an accuracy test</span>`;
       } else verdict = `<span class="gv-src">${F.cmpBusy || !F.cmp ? "loading…" : "no data for that hour"}</span>`;
       rows.push(`<tr><td><b>${esc(lbl)}</b><br><span class="gv-src">${esc(sensor)}</span></td>` +
@@ -16247,9 +16246,9 @@ GV.field = (() => {
     return head +
       `<p class="gv-src">The kit's newest readings beside what the open data this app uses says for the same place and hour (${nf(c.lat, 4)}, ${nf(c.lon, 4)}). ` +
       `Model figures cover a grid square kilometres wide; the kit measures one spot, so a gap is normal and is why measuring on site matters.` +
-      (compared ? ` <b>${agree} of ${compared}</b> comparable readings agree within the usual margin.` : "") + `</p>` +
+      (compared ? ` <b>${agree} of ${compared}</b> comparable readings fall within illustrative thresholds; this is not an accuracy assessment.` : "") + `</p>` +
       `<div style="overflow-x:auto"><table class="gvf-cmp"><thead><tr><th>Measure</th><th>Field kit</th><th>Open data</th><th>Kit − open</th><th></th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` +
-      `<p class="gv-src">Margins counted as agreeing: temperature ±2 °C, humidity ±10 %, pressure ±4 hPa (the model uses ground height, so a few hPa is normal), dust sees all particles and cannot establish agreement with PM2.5 or PM10, soil temperature ±3 °C. Light and soil wetness use different scales, so only their direction over time is comparable.</p></div>`;
+      `<p class="gv-src">Illustrative difference thresholds (not calibrated error bounds): temperature ±2 °C, humidity ±10 %, pressure ±4 hPa (the model uses ground height, so a few hPa is normal), dust sees all particles and cannot establish agreement with PM2.5 or PM10, soil temperature ±3 °C. Light and soil wetness use different scales, so only their direction over time is comparable.</p></div>`;
   }
 
   function setupHtml(all) {
@@ -27100,6 +27099,14 @@ async function setLang(code, remember) {
   const row = list.find(l => l.code === code) || list[0];
   code = row.code;
 
+  if (code === "en" && remember && GV.design && (GV.design.items || []).length) {
+    const d = GV.design, items = d.items.length;
+    if (!confirm("Switching to English reloads the page. Save this design on this device and continue?")) return;
+    const designs = store.get("designs", []), i = designs.findIndex(x => x.id === d.id);
+    if (i >= 0) designs[i] = d; else designs.push(d);
+    if (!store.set("designs", designs)) return;
+    logHistory("draft", d);
+  }
   GVL.dict = await langDict(code);
   GVL.code = code;
   document.documentElement.lang = code;
@@ -27118,14 +27125,6 @@ async function setLang(code, remember) {
        nobody knew that, and nothing had warned them. Ask first when there
        is something to lose. */
     if (remember) {
-      const items = (GV.design && GV.design.items) ? GV.design.items.length : 0;
-      if (items > 0 && !confirm(
-            "Switching back to English reloads the page.\n\n" +
-            "The " + items + " item" + (items === 1 ? "" : "s") +
-            " on your plot may be saved locally, but the map " +
-            "goes back to the start screen.\n\nSwitch now?")) {
-        return;
-      }
       location.reload();
     }
     return;
