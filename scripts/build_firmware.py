@@ -1,6 +1,6 @@
 """Build the field-kit firmware images that the app's "Flash firmware" page writes.
 
-    python scripts/build_firmware.py            # all five modules
+    python scripts/build_firmware.py            # all firmware targets
     python scripts/build_firmware.py hub pen    # just these
     python scripts/build_firmware.py --manifest-only   # re-list what is in release/
 
@@ -38,6 +38,7 @@ MODULES = {
     "hub":   ("hub",  "esp32:esp32:esp32",                   "ESP32",    0x1000, [],           "Hub (ESP32 DevKit V1)"),
     "node":  ("node", "esp32:esp32:esp32c3:CDCOnBoot=cdc",   "ESP32-C3", 0x0,    [],           "Field Node (ESP32-C3)"),
     "tag_a": ("tag",  "esp32:esp32:esp32c3:CDCOnBoot=cdc",   "ESP32-C3", 0x0,    ["GV_TAG_A"], "Sapling Tag A, with soil thermometer (ESP32-C3)"),
+    "tag_a_esp32": ("tag", "esp32:esp32:esp32", "ESP32", 0x1000, ["GV_TAG_A", "GV_TAG_A_ESP32"], "Sapling Tag A (ESP32 Dev Module / DevKit V1)"),
     "tag_b": ("tag",  "esp32:esp32:esp32c3:CDCOnBoot=cdc",   "ESP32-C3", 0x0,    [],           "Sapling Tag B (ESP32-C3)"),
     "pen":   ("pen",  "esp32:esp32:esp32c3:CDCOnBoot=cdc",   "ESP32-C3", 0x0,    [],           "Penetrometer (ESP32-C3)"),
 }

@@ -69,7 +69,12 @@
 #include <esp_timer.h>
 #include <nvs_flash.h>
 
-static const char* FW = "1.2.5";   // 1.2.5: hardware self-test (LED, LCD, buzzer) and calibration over Wi-Fi; 1.2.4: settings survive a full/corrupt NVS (checked saves, self-repair, file copy), Wi-Fi retries forever; 1.2.3: Wi-Fi scan + why a join failed, 5-min check-in upload; 1.2.2: /api/devices (kit status over Wi-Fi); 1.2.1: Hub ID from the eFuse MAC; 1.2.0: on-Hub analytics; 1.1.0: local-network reads
+static const char* FW = "1.2.6";
+static uint32_t testModeStarted = 0;
+static volatile uint32_t radioRxCount = 0, radioQueueDrops = 0;
+static uint32_t radioBadFrames = 0, radioHelloCount = 0;
+static int radioInitResult = -1, radioCallbackResult = -1;
+#define TEST_MODE_ACTIVE (testModeStarted && (uint32_t)(millis() - testModeStarted) < 600000UL)
 static const int PIN_R = 25, PIN_G = 26, PIN_B = 33, PIN_BUZ = 27;
 // Modules one Hub can look after. A bigger site adds Hubs (radio range, not
 // this number, is usually the limit); the app's module planner says how many.
@@ -100,6 +105,7 @@ struct Dev {
   uint8_t pending_cmd = gv::C_NONE, pending_probe = 0;
   float pending_arg = 0;
   float a = NAN, b = NAN, c = NAN;   // values for the LCD and alerts (kind-specific)
+  float soil[3] = {NAN, NAN, NAN};   // tags: each probe, for the LCD
   // What the on-Hub analytics concluded at the last reading, for the light and LCD.
   uint8_t need = 0;                  // tags: 0 ok, 1 water soon, 2 water now
   float waterIn = NAN;               // hours
@@ -197,8 +203,9 @@ static void addPeer(const uint8_t* mac) {
 // ---------------------------------------------------------------- ESP-NOW
 static void onRx(const uint8_t* mac, const uint8_t* data, int len) {
   if (len <= 0 || len > 250) return;
+  radioRxCount++;
   Rx r; memcpy(r.mac, mac, 6); r.len = (uint8_t)len; memcpy(r.data, data, len);
-  xQueueSend(rxq, &r, 0);
+  if (xQueueSend(rxq, &r, 0) != pdTRUE) radioQueueDrops++;
 }
 #if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
 static void rxCb(const esp_now_recv_info_t* i, const uint8_t* d, int n) { onRx(i->src_addr, d, n); }
@@ -208,8 +215,9 @@ static void rxCb(const uint8_t* m, const uint8_t* d, int n) { onRx(m, d, n); }
 
 static void startEspNow() {
   esp_now_deinit();
-  if (esp_now_init() != ESP_OK) return;
-  esp_now_register_recv_cb(rxCb);
+  radioInitResult = (int)esp_now_init();
+  if (radioInitResult != ESP_OK) return;
+  radioCallbackResult = (int)esp_now_register_recv_cb(rxCb);
   peerN = 0; peerNext = 0;   // esp_now_deinit dropped them; added again on demand
 }
 
@@ -371,7 +379,7 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
   // ACK first (the node is waiting with its radio on), with any queued command.
   gv::AckPayload a{}; a.seq = h.seq; a.cmd = d->pending_cmd; a.probe = d->pending_probe; a.arg = d->pending_arg;
   uint8_t frame[64];
-  size_t n = gv::build(frame, sizeof frame, gv::K_ACK, 0, 0, 0, &a, sizeof a);
+  size_t n = gv::build(frame, sizeof frame, gv::K_ACK, 0, 0, TEST_MODE_ACTIVE ? gv::F_TEST_MODE : 0, &a, sizeof a);
   if (esp_now_send(mac, frame, n) == ESP_OK && d->pending_cmd != gv::C_NONE) {
     JsonDocument j; j["t"] = "ack"; j["cmd"] = "calib"; j["ok"] = true; j["dev"] = macStr(mac);
     j["msg"] = "calibration step delivered to the device"; sendLine(j);
@@ -391,6 +399,7 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
   if (ts > 0) doc["ts"] = ts; else doc["ts"] = nullptr;
   doc["vbat_mv"] = h.vbat_mv;
   doc["cal"] = (h.flags & gv::F_CALIBRATED) != 0;
+  doc["testing"] = (h.flags & gv::F_TEST_MODE) != 0;
   if (!isnan(locLat)) { doc["lat"] = locLat; doc["lon"] = locLon; }
   JsonObject v = doc["v"].to<JsonObject>();
   if (h.kind == gv::K_NODE) {
@@ -422,6 +431,7 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
     for (int i = 0; i < 3; i++) {
       if (isnan(p.soil_pct[i])) sp.add(nullptr); else sp.add(serialized(String(p.soil_pct[i], 1)));
       sr.add(p.soil_raw[i]);
+      d->soil[i] = p.soil_pct[i];
       if (!isnan(p.soil_pct[i]) && (isnan(mn) || p.soil_pct[i] < mn)) mn = p.soil_pct[i];
     }
     setf(v, "t_soil_c", p.t_soil_c);
@@ -460,8 +470,9 @@ static void handleReading(const uint8_t* mac, const gv::Header& h, const uint8_t
 static void handlePacket(const Rx& r) {
   gv::Header h; size_t pl;
   const uint8_t* p = gv::parse(r.data, r.len, h, pl);
-  if (!p) return;
+  if (!p) { radioBadFrames++; return; }
   if (h.kind == gv::K_HELLO) {
+    radioHelloCount++;
     addPeer(r.mac);
     gv::PairPayload pp{}; pp.channel = channel; pp.interval_s = 0;
     uint8_t frame[32];
@@ -496,6 +507,9 @@ static void sendHello() {
   d["queued"] = unsent(); d["log"] = logTag; d["last_id"] = nextId - 1;
   int used = 0; for (auto& x : devs) if (x.used) used++;
   d["devices"] = used; d["max_dev"] = MAX_DEV;
+  d["radio_rx"] = radioRxCount; d["radio_dropped"] = radioQueueDrops;
+  d["radio_bad"] = radioBadFrames; d["radio_hello"] = radioHelloCount;
+  d["radio_init"] = radioInitResult; d["radio_callback"] = radioCallbackResult;
   if (isnan(locLat)) d["loc"] = nullptr; else { JsonArray l = d["loc"].to<JsonArray>(); l.add(locLat); l.add(locLon); }
   sendLine(d);
 }
@@ -618,6 +632,11 @@ static void handleCommand(const String& line) {
     bool ok = devName.length() && devKey.length() >= 32 && apiUrl.startsWith("https://");
     if (ok) { ok = saveStr("dname", devName) && saveStr("dkey", devKey) && saveStr("url", apiUrl); cfgBackup(); }
     ackApp("key", ok, ok ? "device key stored" : "key rejected");
+  }
+  else if (c == "testmode") {
+    bool on = d["on"] | false;
+    testModeStarted = on ? (millis() ? millis() : 1) : 0;
+    ackApp("testmode", true, on ? "testing mode requested for 10 minutes; sleeping tags join at their next report" : "testing mode stopped; tags leave on their next report");
   }
   else if (c == "calib") {
     Dev* x = findDevStr(d["dev"] | "");
@@ -761,7 +780,7 @@ static void webCmd() {
   JsonDocument d;
   if (body.length() > 400 || deserializeJson(d, body)) { web.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}"); return; }
   String c = d["cmd"] | "";
-  if (c != "test" && c != "calib" && c != "devices") { web.send(403, "application/json", "{\"ok\":false,\"error\":\"needs USB\"}"); return; }
+  if (c != "test" && c != "testmode" && c != "calib" && c != "devices") { web.send(403, "application/json", "{\"ok\":false,\"error\":\"needs USB\"}"); return; }
   handleCommand(body);
   web.send(200, "application/json", "{\"ok\":true}");
 }
@@ -892,8 +911,14 @@ static void updateDisplay() {
       snprintf(l1, sizeof l1, "NODE PM%-4.0fWB%.0f", isnan(d->a) ? -1.0f : d->a, isnan(d->b) ? -1.0f : d->b);
       snprintf(l2, sizeof l2, "Soil %3.0f%% %3lum", isnan(d->c) ? -1.0f : d->c, (unsigned long)age);
     } else if (d->kind == gv::K_TAG) {
-      snprintf(l1, sizeof l1, "TAG %s %3.0f%%", id.c_str(), isnan(d->a) ? -1.0f : d->a);
-      snprintf(l2, sizeof l2, "%.2fV  %3lum ago", d->vbat / 1000.0f, (unsigned long)age);
+      // All three probes, so one probe left out of the soil does not hide the others.
+      snprintf(l1, sizeof l1, "TAG %s %3lu min", id.c_str(), (unsigned long)age);
+      char pr[3][6];
+      for (int i = 0; i < 3; i++) {
+        if (isnan(d->soil[i])) snprintf(pr[i], sizeof pr[i], "  -- ");
+        else snprintf(pr[i], sizeof pr[i], "%3.0f%% ", d->soil[i]);
+      }
+      snprintf(l2, sizeof l2, "%s%s%s", pr[0], pr[1], pr[2]);
     } else {
       snprintf(l1, sizeof l1, "PEN %5.0f kPa", isnan(d->a) ? -1.0f : d->a);
       snprintf(l2, sizeof l2, "last push %3lum", (unsigned long)age);

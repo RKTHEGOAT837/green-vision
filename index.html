@@ -15312,7 +15312,7 @@ GV.field = (() => {
 
   /* ---------- the sensors, as people should read them ---------- */
   function rowsOf(kind, v, cal) {
-    const unc = cal ? "" : ", uncalibrated";
+    const unc = "";   // calibration tags removed from the sensor rows
     if (kind === "node") return [
       ["Dust (estimate)", v.dust_ugm3, 0, "µg/m³", "GP2Y1010 optical dust sensor" + (cal ? "" : ", factory zero") + "; all dust, not only PM2.5", v.dust_ugm3 > ALERT.pm],
       ["Air temperature", v.t_air_c, 1, "°C", "AHT20"],
@@ -15329,7 +15329,7 @@ GV.field = (() => {
       return out;
     }
     if (kind === "pen") return [
-      ["Peak cone index", v.peak_ci_kpa, 0, "kPa", "HX711 load cell, 12.83 mm cone (ASAE S313)" + (cal ? "" : ", uncalibrated scale")],
+      ["Peak cone index", v.peak_ci_kpa, 0, "kPa", "HX711 load cell, 12.83 mm cone (ASAE S313)"],
       ["Push length", v.n && v.dt_ms ? v.n * v.dt_ms / 1000 : null, 1, "s", "no depth sensor: read the 5 cm rod marks"]
     ];
     return [];
@@ -15422,7 +15422,7 @@ GV.field = (() => {
     const viaHub = m.hub && /^hub-[0-9a-f]{6}$/.test(m.hub) ? m.hub : (src === "usb" && F.hub && F.hub.hub) || undefined;
     e.rows.push({ ts, hid: hid || undefined, hub: viaHub,
                   tsSrc: m.ts ? "hub" : m.late ? "arrival (the Hub's clock was not set when it measured this)" : (src === "cloud" ? "server" : "app"), seq: m.seq,
-                  cal: !!m.cal, vbat: m.vbat_mv || 0, v: m.v, src,
+                  cal: !!m.cal, testing: !!m.testing, vbat: m.vbat_mv || 0, v: m.v, src,
                   via: src === "cloud" && VIA_WORD[m.via] ? m.via : undefined,
                   ai: m.ai && typeof m.ai === "object" && !Array.isArray(m.ai) ? m.ai : undefined,
                   lat: isFinite(m.lat) ? +m.lat : undefined, lon: isFinite(m.lon) ? +m.lon : undefined });
@@ -15444,6 +15444,28 @@ GV.field = (() => {
   }
 
   /* ---------- USB ---------- */
+  // Monitor the existing Hub connection; never open the serial port twice.
+  // Only known diagnostic message types and fields are displayed, so the
+  // Hub's LAN token, Wi-Fi details and future secret fields cannot leak.
+  function serialMonitor(line) {
+    let m; try { m = JSON.parse(line); } catch (_) { return; }
+    const allowed = {
+      hello: ["t", "fw", "wifi", "channel", "devices", "max_dev", "queued", "last_id"],
+      devices: ["t", "list"], paired: ["t", "dev"], reading: ["t", "dev", "kind", "seq", "vbat_mv", "cal", "v"],
+      replay_done: ["t", "last"], ack: ["t", "cmd", "ok", "msg"], full: ["t"]
+    };
+    if (!allowed[m.t]) return;
+    const safe = {};
+    for (const k of allowed[m.t]) if (m[k] !== undefined) safe[k] = m[k];
+    // Do not pass nested, unrecognised data through the monitor.
+    if (m.t === "devices") safe.list = Array.isArray(m.list) ? m.list.map(d => ({dev:d.dev, kind:d.kind, age_s:d.age_s, vbat_mv:d.vbat_mv})) : [];
+    if (m.t === "reading") delete safe.v;
+    F.serialLines = F.serialLines || [];
+    F.serialLines.push(new Date().toLocaleTimeString() + "  " + JSON.stringify(safe));
+    if (F.serialLines.length > 150) F.serialLines.shift();
+    const el = document.getElementById("gvfSerialLog");
+    if (el) { el.textContent = F.serialLines.join("\n"); el.scrollTop = el.scrollHeight; }
+  }
   async function send(o) {
     if (!F.writer) { note("Connect the Hub first"); return false; }
     try { await F.writer.write(new TextEncoder().encode(JSON.stringify(o) + "\n")); return true; }
@@ -15485,7 +15507,7 @@ GV.field = (() => {
             let i;
             while ((i = buf.indexOf("\n")) >= 0) {
               const line = buf.slice(0, i); buf = buf.slice(i + 1);
-              if (line.trim().startsWith("{")) ingestLine(line);
+              if (line.trim().startsWith("{")) { serialMonitor(line); ingestLine(line); }
             }
             if (buf.length > 16384) buf = "";   // boot noise with no newline
           }
@@ -15648,6 +15670,23 @@ GV.field = (() => {
     } finally { LAN.busy = false; }
     if (dockTab === "field") repaintSoon();
     if (LAN.again) { LAN.again = false; return pollLan(); }
+  }
+  // Fetch what has already reached the Hub or account; sleeping ESP-NOW
+  // modules cannot receive a wake request. Never call an old value "live".
+  async function refreshFieldReadings(dev) {
+    if (!unlocked()) return note("Sign in and activate your field kit first.");
+    if (F.writer && F.hub && F.hub.hub && F.hub.log && !F.replay) {
+      const seen = seenGet(F.hub.hub, F.hub.log);
+      F.replay = { n: 0, from: seen };
+      if (!await send({ cmd: "since", id: seen, log: F.hub.log })) F.replay = null;
+      await send({ cmd: "devices" });
+    } else if (F.writer) await send({ cmd: "devices" });
+    await Promise.allSettled([pollLan(), pullCloud(true)]);
+    const e = dev && db()[dev];
+    const instruction = e && e.kind === "pen"
+      ? "For a new measurement, push the penetrometer."
+      : "For a new measurement now, press RESET on the powered tag or Field Node near its Hub.";
+    note("Checked available Hub and account data. This does not wake sleeping sensors. " + instruction);
   }
   function lanHtml() {
     const m = lanMap(), hubs = Object.keys(m);
@@ -15825,7 +15864,7 @@ GV.field = (() => {
         fillOpacity: .92, dashArray: e.sim ? "4 3" : null });
       c.bindTooltip(nf(hit.x, M.d), { permanent: true, direction: "center", className: "gvf-lbl" });
       c.on("click", () => GV.ui.field());
-      c.bindPopup(`<b>${esc(M.label)}: ${nf(hit.x, M.d)} ${M.unit}</b><br>${esc(devName(dev, e))}${e.sim ? " · <b style=\"color:#e5484d\">SIMULATED</b>" : ""}<br>${esc(when(hit.r.ts))} · ${esc(M.src)}${hit.r.cal ? "" : " · uncalibrated"}`);
+      c.bindPopup(`<b>${esc(M.label)}: ${nf(hit.x, M.d)} ${M.unit}</b><br>${esc(devName(dev, e))}${e.sim ? " · <b style=\"color:#e5484d\">SIMULATED</b>" : ""}<br>${esc(when(hit.r.ts))} · ${esc(M.src)}`);
       F.valLayer.addLayer(c);
     }
     const lg = L.control({ position: "bottomleft" });
@@ -15897,7 +15936,7 @@ GV.field = (() => {
     return `<div class="gv-card gvf-area" id="gvfArea"><b>Measured by your field kit</b>` +
       `<p style="margin:4px 0 6px">${near.length} device${near.length > 1 ? "s" : ""} in this area, latest reading via ${esc(via)}.` +
       (anySim ? ` <b style="color:#e5484d">Includes SIMULATED demo readings.</b>` : "") + `</p>${rows.join("")}` +
-      `<p class="gv-fine" style="margin-top:6px">Measured on the ground, unlike the satellite and weather-model figures above. Bold value: the latest from each device, averaged. Uncalibrated probes and sensors are estimates; the Field kit tab says which.</p></div>`;
+      `<p class="gv-fine" style="margin-top:6px">Measured on the ground, unlike the satellite and weather-model figures above. Bold value: the latest from each device, averaged. </p></div>`;
   }
   /* For /api/recommend: soil measured within 500 m in the last day, real
      readings only. Calibrated probes are preferred; an uncalibrated one is
@@ -16001,7 +16040,7 @@ GV.field = (() => {
     if (!last) return "";
     const st = status(e);
     const badge = e.sim ? '<span class="gvf-b gvf-sim">SIMULATED</span>'
-      : last.cal ? '<span class="gvf-b">Calibrated</span>' : '<span class="gvf-b gvf-warn">Not calibrated</span>';
+      : e.kind === "tag" ? "" : last.cal ? '<span class="gvf-b">Calibrated</span>' : "";
     const batt = last.vbat ? ` · battery ${nf(last.vbat / 1000, 2)} V${last.vbat < ALERT.vbat ? " (low)" : ""}` : "";
     const rows = rowsOf(e.kind, last.v, last.cal);
     const series = e.rows.slice(-48).map(mainSeries[e.kind]);
@@ -16015,12 +16054,14 @@ GV.field = (() => {
     }
     return `<div class="gvf-card${st === "alert" ? " gvf-alert" : ""}">` +
       `<div class="gvf-h"><b>${esc(devName(dev, e))}</b>${badge}</div>` +
+      (last.testing ? `<div class="gv-src">Testing mode reported by this device at ${esc(when(last.ts))}; updates about every 5 seconds while active.</div>` : "") +
       `<div class="gv-src">${esc(KIND[e.kind])} · ${shortId(dev)} · last report ${ago(last.ts)} (${when(last.ts)}, time from ${last.tsSrc})${batt} · via ${last.src === "cloud" ? "your account" + (last.via ? " (relayed by " + VIA_WORD[last.via] + ", not signed by the Hub)" : "") : last.src === "sim" ? "demo" : last.src === "wifi" ? "Wi-Fi" : "USB"}</div>` +
       `<div class="mgrid" style="margin-top:8px">` +
         rows.map(r => metric(esc(r[0]), nf(r[1], r[2]) + " " + r[3], esc(r[4]), null)).join("") + `</div>` +
       (e.kind !== "pen" ? `<div class="gv-src" style="margin-top:6px">${e.kind === "node" ? "Dust" : "Driest probe"}, last ${series.filter(x => x != null).length} reports:</div>` + spark(series) : "") +
       aiLine(e.kind, last.ai) + extra +
       `<div class="gv-briefbtns" style="margin-top:8px"><button class="gv-mini" data-f="place" data-dev="${esc(dev)}">Place at the selected point</button>` +
+      (!e.sim ? `<button class="gv-mini" data-f="refreshreadings" data-dev="${esc(dev)}">Refresh readings</button>` : "") +
       `<button class="gv-mini" data-f="rename" data-dev="${esc(dev)}">Rename</button>` +
       `<button class="gv-mini" data-f="deldev" data-dev="${esc(dev)}">Delete</button></div></div>`;
   }
@@ -16261,7 +16302,7 @@ GV.field = (() => {
         `<input type="number" min="100" max="20000" step="50" placeholder="grams" data-grams="${id}" style="width:80px">${b("pen_scale", "Known weight")}${b("reset", "Reset")}</div>`;
       return "";
     }).join("");
-    return `<div class="section"><h3>Setup &amp; test</h3>` + testHtml() +
+    return `<div class="section"><h3>Setup &amp; test</h3><p class="gv-src">Testing mode is requested for 10 minutes when this panel opens. Updated Tag B joins after its next report; press its physical RESET to wake it now. A device card confirms when a testing-mode reading arrives. Fast reports use more battery.</p>` + testHtml() +
       `<h3>Calibrate</h3><p class="gv-src">Each step is queued on the Hub and carried out the next time that device reports: within 5 minutes for the Field Node and 15 for a Tag (press its reset button to report now). The Penetrometer does it on its next push: push once, let go, and while its light blinks fast for 10 seconds leave it untouched (zero) or rest the weight on the knob.</p>` +
       `<div class="gv-briefbtns"><button class="gv-mini" data-f="loc">Kit location = the selected point</button><button class="gv-mini" data-f="devices">Refresh the device list</button></div>` +
       (cal || `<p class="gv-src">No devices have reported yet.</p>`) +
@@ -16429,11 +16470,14 @@ GV.field = (() => {
         `<button class="gv-mini" data-f="demo">Add demo data</button>` +
         (devs.some(d => all[d].sim) ? `<button class="gv-mini" data-f="cleardemo">Remove demo data</button>` : "") +
         `<button class="gv-mini" data-f="cloud">Fetch from my account</button>` +
+        `<button class="gv-mini" data-f="refreshreadings">Refresh readings &amp; status</button>` +
         `<button class="gv-mini" data-f="flash">Flash firmware…</button>` +
+        `<button class="gv-mini${F.serialOpen ? " gv-mini-ai" : ""}" data-f="serialopen">Serial monitor</button>` +
         `<button class="gv-mini" data-f="phoneapp">Get the phone app</button>` +
         `<button class="gv-mini${F.setupOpen ? " gv-mini-ai" : ""}" data-f="setupopen">Setup &amp; test</button>` +
         `<button class="gv-mini" data-f="resettab">Reset this tab</button>` +
       `</div>` +
+      (F.serialOpen ? `<div class="section"><h3>Hub serial monitor</h3><p class="gv-src">Live USB diagnostics at 115200 baud. Connect the Hub by USB; Wi-Fi readings and a tag's own USB output are not shown. Credentials are omitted.</p><button class="gv-mini" data-f="serialclear">Clear monitor</button><pre id="gvfSerialLog" style="white-space:pre-wrap;overflow:auto;max-height:200px;font-size:11px">${esc((F.serialLines || []).join("\n") || "Waiting for Hub messages…")}</pre></div>` : "") +
       lanHtml() +
       `<p class="gv-src">Kit location: ${loc ? nf(loc.lat, 5) + ", " + nf(loc.lon, 5) : "not set (Setup below)"}. Readings within ${NEAR_M} m of a point you click show in its report under "Measured on site".</p>` +
       (F.note ? `<p class="gv-src">${esc(F.note)}</p>` : "") +
@@ -16505,11 +16549,14 @@ GV.field = (() => {
         if (f === "addmodclose") { F.addmod = null; return repaintSoon(); }
         if (f === "flashmod") return openFlasher(el.dataset.k);
         if (f === "connect") return connect();
+        if (f === "serialopen") { F.serialOpen = !F.serialOpen; return repaintSoon(); }
+        if (f === "serialclear") { F.serialLines = []; return repaintSoon(); }
         if (f === "phoneapp") return window.gvPhoneApp && gvPhoneApp.show();
         if (f === "disconnect") return disconnect();
         if (f === "demo") return demo();
         if (f === "cleardemo") return clearDemo();
         if (f === "cloud") { await pullCloud(true); return note("Fetched readings from your account"); }
+        if (f === "refreshreadings") return refreshFieldReadings(dev);
         if (f === "devices") return send({ cmd: "devices" });
         if (f === "scan") {
           if (F.hub && F.hub.fw && vlt(F.hub.fw, "1.2.3")) return note("Finding networks needs Hub firmware 1.2.3 (Flash firmware…)");
@@ -16538,7 +16585,18 @@ GV.field = (() => {
           if (!window.confirm("Reset the Field kit tab?\n\nThis removes every Hub and device from the list, all stored readings, the kit plan, the kit location, names and map positions from this computer. Your account, kit activation and the Hub's own settings are kept. This cannot be undone.")) return;
           return resetTab();
         }
-        if (f === "setupopen") { F.setupOpen = !F.setupOpen; return repaintSoon(); }
+        if (f === "setupopen") {
+          F.setupOpen = !F.setupOpen; repaintSoon();
+          clearInterval(F.testPoll); F.testPoll = null;
+          const fw = (F.hub && F.hub.fw) || ((lanHubForSetup() || {}).fw) || "";
+          if (!fw || vlt(fw, "1.2.6")) return note("Testing mode needs Hub firmware 1.2.6 and an updated Tag B. Flash the Hub first.");
+          const on = F.setupOpen;
+          if (await sendSetup({cmd: "testmode", on})) {
+            if (on) { const until = Date.now() + 600000; F.testPoll = setInterval(() => { if (!F.setupOpen || Date.now() >= until) { clearInterval(F.testPoll); F.testPoll = null; return; } pollLan(); }, 3000); }
+            note(on ? "Testing mode requested for 10 minutes. Wake Tag B with RESET; wait for its testing-mode reading." : "Testing mode stopped on the Hub; Tag B returns to normal after its timeout.");
+          }
+          return;
+        }
         if (f === "hwtest") return sendSetup({ cmd: "test", what: el.dataset.what });
         if (f === "forget") return send({ cmd: "forget" });
         if (f === "wifioff") return send({ cmd: "wifi", ssid: "", pass: "" });
@@ -16747,8 +16805,9 @@ GV.field = (() => {
     return `<ol class="gvf-steps">` +
       `<li>Plug the ${esc(m.label.replace(/ \(.*\)$/, ""))} into this computer with a USB cable that carries data. Unplug the other kit boards, so the right one is picked.</li>` +
       (c3 ? `<li>The ESP32-C3 usually enters flashing mode by itself. If connecting fails: hold its <b>BOOT</b> button, tap <b>RESET</b>, let go of BOOT, then press the button below again.</li>`
-          : `<li>The Hub enters flashing mode by itself. If connecting fails, hold its <b>BOOT</b> button while you press the button below, and let go once the log shows it is connected.</li>`) +
-      `<li>Do not unplug it until this page says it is done (about a minute). It restarts with the new firmware.</li></ol>`;
+          : `<li>The ESP32 board usually enters flashing mode by itself. If connecting fails, hold its <b>BOOT</b> button while you press the button below, and let go once the log shows it is connected.</li>`) +
+      `<li>Do not unplug it until this page says it is done (about a minute). It restarts with the new firmware.</li></ol>` +
+      (FL && FL.mod === "tag_a_esp32" ? `<p class="gv-src">Wiring: soil probes 1–3 on GPIO32, 33 and 34. DS18B20 data on GPIO23 with a 4.7 kΩ pull-up to 3V3. Battery divider on GPIO35. Optional LED on GPIO25 through 220 Ω.</p>` : "");
   }
   function closeFlasher() {
     const w = document.getElementById("gvfFlash"); if (w) w.remove();

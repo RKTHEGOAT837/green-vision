@@ -21,6 +21,7 @@ static const uint32_t ACK_WAIT_MS = 120;
 
 struct LinkResult {
   bool delivered = false;
+  bool test_mode = false;
   AckPayload ack{};   // valid when delivered; ack.cmd may be C_NONE
 };
 

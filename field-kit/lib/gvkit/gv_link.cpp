@@ -36,8 +36,9 @@ static void rx_cb(const uint8_t* mac, const uint8_t* data, int len) { on_rx(mac,
 
 static void set_channel(uint8_t ch) {
   esp_wifi_set_promiscuous(true);
-  esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+  esp_err_t status = esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
   esp_wifi_set_promiscuous(false);
+  if (status != ESP_OK) Serial.printf("Radio: channel %u error %d\n", ch, (int)status);
 }
 
 static bool add_peer(const uint8_t* mac, uint8_t ch) {
@@ -77,16 +78,23 @@ bool link_pair(uint32_t budget_ms) {
   while (millis() - t0 < budget_ms) {
     for (uint8_t ch = 1; ch <= 13; ch++) {
       set_channel(ch);
-      add_peer(BCAST, ch);
+      bool peerOk = add_peer(BCAST, ch);
       s_got = false;
-      esp_now_send(BCAST, frame, n);
+      esp_err_t status = esp_now_send(BCAST, frame, n);
+      if (ch == 6) { uint8_t actual = 0; wifi_second_chan_t second; esp_err_t got = esp_wifi_get_channel(&actual, &second); Serial.printf("Radio: scan target 6 actual %u get %d peer %d bytes %u send %d\n", actual, (int)got, peerOk, (unsigned)n, (int)status); }
+      if (!peerOk || status != ESP_OK) Serial.printf("Radio: channel %u peer %d send %d\n", ch, peerOk, (int)status);
       uint32_t w = millis();
-      while (!s_got && millis() - w < 60) delay(2);
+      uint32_t nextHello = w + 100;
+      while (!s_got && millis() - w < 300) {
+        if ((int32_t)(millis() - nextHello) >= 0) { esp_now_send(BCAST, frame, n); nextHello += 100; }
+        delay(2);
+      }
       if (s_got && s_kind == K_PAIR) {
         Header h; size_t pl;
         const uint8_t* p = parse(s_rx, s_rx_len, h, pl);
         PairPayload pp; memcpy(&pp, p, sizeof pp);
         s_channel = pp.channel ? pp.channel : ch;
+        Serial.printf("Radio: paired on channel %u\n", s_channel);
         set_channel(s_channel);
         add_peer(s_hub, s_channel);
         Preferences pr; pr.begin("gvlink", false);
@@ -112,13 +120,14 @@ LinkResult link_send(const uint8_t* frame, size_t len, uint32_t seq) {
           Header h; size_t pl;
           const uint8_t* p = parse(s_rx, s_rx_len, h, pl);
           AckPayload a; memcpy(&a, p, sizeof a);
-          if (a.seq == seq) { r.delivered = true; r.ack = a; return r; }
+          if (a.seq == seq) { r.delivered = true; r.test_mode = (h.flags & F_TEST_MODE) != 0; r.ack = a; return r; }
           s_got = false;
         }
         delay(2);
       }
     }
     // Three silent tries: the Hub may have moved to another Wi-Fi channel.
+    Serial.println("Radio: no reading acknowledgement; re-pairing");
     link_forget();
   }
   return r;

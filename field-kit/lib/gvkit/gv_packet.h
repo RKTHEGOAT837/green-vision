@@ -43,6 +43,8 @@ enum Cmd : uint8_t {
 static const uint16_t F_CALIBRATED = 1 << 0;   // all probes on this device have a stored calibration
 static const uint16_t F_HAS_DS18B20 = 1 << 1;  // Tag A (soil temperature probe fitted)
 static const uint16_t F_LOW_BATT = 1 << 2;
+// Hub ACK requests fast reporting; tag readings advertise that it is active.
+static const uint16_t F_TEST_MODE = 1 << 8;
 
 #pragma pack(push, 1)
 struct Header {

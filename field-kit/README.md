@@ -7,6 +7,7 @@ Firmware for the four kit modules designed in `GreenVision Techfest/3d_design/ki
 | Hub | ESP32 DevKit V1 (CH340C) | `src/hub/` | receives everything, LCD + RGB + buzzer, USB to the app, Wi-Fi sync |
 | Field Node | ESP32-C3 Super Mini | `src/node/` | dust (GP2Y1010), air temp/RH (AHT20), pressure (BMP280), light (BH1750), globe temp (DS18B20) → WBGT, soil; every 5 min |
 | Sapling Tag A / B | ESP32-C3 Super Mini | `src/tag/` | 3 soil probes, battery, soil temp (Tag A only); every 15 min |
+| Sapling Tag A (ESP32 Dev Module) | Original ESP32 DevKit V1 / ESP32-WROOM-32 | `src/tag/` | Same Tag A measurements with the wiring below |
 | Penetrometer | ESP32-C3 Super Mini + HX711 | `src/pen/` | force profile and peak cone index of each push |
 
 The shared code is in `lib/gvkit/`:
@@ -53,6 +54,19 @@ The Hub writes every reading to its own flash, whether or not there is Wi-Fi. Re
 - **Duplicates:** the app de-duplicates by `hub:log:id` and remembers the last id per Hub per account.
 
 ## Building and flashing
+
+For the original ESP32 DevKit, select **Sapling Tag A (ESP32 Dev Module / DevKit V1)** in the flasher. Start bench testing on USB power. Share GND across the sensors and board, and power the probes and DS18B20 from 3V3.
+
+| Connection | ESP32 Dev Module pin |
+|---|---|
+| Soil probe 1 AOUT | GPIO32 |
+| Soil probe 2 AOUT | GPIO33 |
+| Soil probe 3 AOUT | GPIO34 |
+| Battery sense, midpoint of the existing two 100 kΩ resistors | GPIO35 |
+| DS18B20 data, with 4.7 kΩ pull-up to 3V3 | GPIO23 |
+| Optional external LED, through 220 Ω to the anode | GPIO25 |
+
+Build this target with `python scripts/build_firmware.py tag_a_esp32`.
 
 **From the app (no tools needed):** Field kit → **Flash firmware…** opens a full page. Pick the module, plug the board in, press the button. It writes the images in `release/` (built by `scripts/build_firmware.py`, bundled with the app) with esptool-js, after checking each file's SHA-256. The four parts are written separately, so calibration and pairing in the NVS sector survive unless you tick "Erase everything".
 

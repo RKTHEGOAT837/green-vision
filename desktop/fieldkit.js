@@ -32,11 +32,11 @@ function allowFieldKitSerial(win) {
 
 /* ---------- field kit: the firmware images for the Flash firmware page ----------
    The studio runs from file://, where fetch() cannot read files, so it asks
-   here. Only the manifest and the four parts of the five known modules can
+   here. Only the manifest and the four parts of known firmware targets can
    be read: the name is matched against a fixed pattern, never joined into a
    path as given. The studio may run from a downloaded patch (APP_DIR), which
    need not carry firmware, so the shipped copy is the fallback. */
-const FIRMWARE_NAME = /^(?:manifest\.json|(?:hub|node|tag_a|tag_b|pen)\/(?:bootloader|partitions|boot_app0|app)\.bin)$/;
+const FIRMWARE_NAME = /^(?:manifest\.json|(?:hub|node|tag_a|tag_a_esp32|tag_b|pen)\/(?:bootloader|partitions|boot_app0|app)\.bin)$/;
 function registerFirmwareIpc(ipcMain, dirs) {
   const fs = require("fs");
   const path = require("path");

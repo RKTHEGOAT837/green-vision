@@ -19,7 +19,7 @@
  *   - "Measured on site" in a point report, with SIMULATED kept labelled
  *     and kept OUT of the assistant's facts and the engine's `measured`;
  *   - readings over Wi-Fi from the Hub, and from the account;
- *   - the Flash firmware page lists all five modules, checks every file's
+ *   - the Flash firmware page lists all six firmware options, checks every file's
  *     SHA-256, loads esptool, and asks for a board (none attached here);
  *   - another account on the same computer sees none of it.
  * Uses an in-memory session, so it leaves nothing in the real app's storage.
@@ -225,7 +225,7 @@ app.whenReady().then(async () => {
     check("Field kit tab opens with its title and tab highlighted", dock.title === "Field kit" && dock.tab, dock.title);
     check("a card per device (2 USB + 1 from the account + 4 demo)", dock.cards === 7, dock.cards);
     check("demo devices carry the SIMULATED badge", dock.sim === 4, dock.sim);
-    check("the uncalibrated node says so", dock.uncal >= 1 && /not calibrated/i.test(dock.text));
+    check("no Not calibrated tag on the cards (removed 2026-12-16)", !/not calibrated/i.test(dock.text), dock.uncal);
     check("the Hub's own analysis shows on the card, labelled an estimate", /Hub analysis \(estimate, learned on site\)/.test(dock.text) && /water now/.test(dock.text) && /soil probe unplugged/.test(dock.text));
     check("cards name the sensor behind each figure", /GP2Y1010/.test(dock.text) && /AHT20/.test(dock.text) && /capacitive probe/.test(dock.text));
     await sleep(300);
@@ -317,7 +317,7 @@ app.whenReady().then(async () => {
     // 9. Flash firmware page.
     await js(`GV.field.openFlasher()`); await sleep(1200);
     const fl = await js(`(() => { const w = document.getElementById("gvfFlash"); return w ? { mods: w.querySelectorAll(".gvf-mod").length, text: w.innerText } : null; })()`);
-    check("the flash page opens full-screen with all five modules", fl && fl.mods === 5 && /Hub/.test(fl.text) && /Penetrometer/.test(fl.text), fl && fl.mods);
+    check("the flash page shows both Tag A boards and all six firmware options", fl && fl.mods === 6 && /Sapling Tag A[^\n]*ESP32-C3/.test(fl.text) && /Sapling Tag A \(ESP32 Dev Module/.test(fl.text) && /Penetrometer/.test(fl.text), fl && fl.mods);
     await js(`document.querySelector('.gvf-mod[data-mod="hub"]').click()`); await sleep(200);
     const how = await js(`document.getElementById("gvfHow").innerText`);
     check("choosing the Hub shows how to connect it", /BOOT/.test(how) && /data/.test(how));
